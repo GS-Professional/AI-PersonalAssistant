@@ -2,7 +2,7 @@
 
 Resume a project in a fresh conversation, check the reason behind a decision and track what remains open. **mem** stores portable Markdown records. **assistant.py** selects evidence, tracks tasks and prepares changes for review. Both run locally with Python and Git.
 
-[Project assistant](docs/assistant.md) · [Agent instructions](SYSTEM.md) · [Command reference](docs/commands.md) · [Design decisions](docs/design.md) · [Synthetic tests](tests/test_memory.py)
+[Conversation drafts](docs/conversation.md) · [Project assistant](docs/assistant.md) · [Agent instructions](SYSTEM.md) · [Command reference](docs/commands.md) · [Design decisions](docs/design.md) · [Synthetic tests](tests/test_memory.py)
 
 ## What it remembers
 
@@ -25,9 +25,9 @@ python3 assistant.py --root "$VAULT" --project atlas --context work ask "Why did
 python3 assistant.py --root "$VAULT" --project atlas --context work tasks
 ```
 
-The assistant quotes matching blocks with their IDs. At session close, a trusted host can submit structured events. A replacement requires the active ID. If the same title already has a different value, the assistant flags the conflict for review. Nothing is saved during a lookup or preview.
+The assistant quotes matching blocks with their IDs. At session close, a trusted host can submit selected user notes or structured events. The assistant can draft changes locally or use a host model to label the original excerpts. A replacement requires the active ID. If the same title already has a different value, the assistant flags the conflict for review. Nothing is saved during a lookup or preview.
 
-[See an example checkpoint and approval flow](docs/assistant.md#review-a-session-checkpoint) · [Assistant tests](tests/test_assistant.py)
+[Try a fictional conversation](docs/conversation.md#local-example) · [Review a structured checkpoint](docs/assistant.md#review-a-session-checkpoint) · [Conversation tests](tests/test_extraction.py)
 
 ## How it works
 
@@ -42,7 +42,7 @@ flowchart TD
     G --> F
     C --> H{"Save requested?"}
     F --> H
-    H -->|Yes| I["Capture inbox notes"]
+    H -->|Yes| I["Draft from selected notes"]
     I --> J["Review a consolidation plan"]
     J --> K["Validate and commit locally"]
     H -->|No| L["Leave files unchanged"]
@@ -68,7 +68,8 @@ python3 -m unittest discover -s tests -v
 | --- | --- | --- |
 | Memory engine | Files, IDs, contexts, explicit capture, reviewed consolidation, history, maintenance and regression checks | Implemented, experimental |
 | Project assistant | Rule-based routing, evidence-backed answers, project tasks, questions and reviewed checkpoints | Implemented, experimental |
-| Model integration | Conversation interpretation, proposal extraction and trusted approval UI | Planned |
+| Conversation drafts | Local classification, evidence references, optional host model labels and terminal approval | Implemented, experimental |
+| Provider integration | Live model adapters and evaluation on supported hosts | Planned |
 | Real evaluation | User-approved workloads, cross-agent handoff, missed memories and privacy review | Deferred |
 | Integrations | Private synchronization, optional MCP access and provider-specific adapters | Deferred |
 

@@ -32,6 +32,10 @@ For example, a current export decision might produce this answer.
 
 The answer quotes saved text. There is no automatic paraphrasing or semantic inference. Profiles, projects and history must be requested deliberately. Reuse the full revision from a read when preparing changes.
 
+## Draft from notes
+
+Use [the conversation guide](conversation.md) for the read-only `draft` command, optional `packet` classification interface and interactive `confirm` step. A host can instead prepare a checkpoint directly as shown below.
+
 ## Review a session checkpoint
 
 The host proposes **structured events**, based on user statements or verified documents. The tool accepts a single JSON object on stdin at session close or after an explicit request to save. It never captures the conversation in the background.

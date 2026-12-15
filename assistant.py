@@ -11,6 +11,8 @@ from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
+import extraction
+
 # Import the trusted sibling CLI, never executable code from a supplied memory root.
 _loader = SourceFileLoader("memory_engine", str(Path(__file__).resolve().with_name("mem")))
 engine = module_from_spec(spec_from_loader(_loader.name, _loader))
@@ -151,7 +153,6 @@ def answer(root, project, context, question="", mode="auto"):
             "answer": "\n".join(lines) or missing, "evidence": evidence, "omitted": len(rows) - len(lines)}
 
 
-
 def candidate(event):
     """Validate host assertions. A suggestion or a temporary turn is never evidence."""
     engine.options(event, ("type", "source", "text"),
@@ -252,7 +253,10 @@ def build_plan(memory, project, payload):
                 report.append({"event": index, "action": "already_pending"})
                 continue
             pending[len(memory.notes()) + 1] = question
-            report.append({"event": index, "action": "ask", "note": note, "conflicts": conflicting})
+            change = {"event": index, "action": "ask", "note": note, "conflicts": conflicting}
+            if "source_ref" in event:
+                change["source_ref"] = engine.clean(event["source_ref"])
+            report.append(change)
         else:
             note = item["text"]
             report.append({"event": index, "action": action["op"], "after": item,
@@ -297,13 +301,74 @@ def checkpoint(root, project, context, payload, *, approval=None):
                 "records": [b["id"] for _, _, b in changes], "inbox_remaining": len(memory.notes())}
 
 
+def draft(root, project, context, payload, *, classify=None, packet=False):
+    """Interpret selected lines locally, or delegate labels to the caller's model."""
+    project = engine.slug(project)
+    root = Path(root).resolve()
+    notes, skipped = extraction.collect(engine, project, context, payload)
+    with engine.locked(root, False, 10):
+        require(engine.file_at(root, engine.soul(context)).exists(), "Unknown context")
+        require(not engine.git(root, "status", "--porcelain"), "Review uncommitted edits before extraction.")
+        revision = engine.head(root)
+        require(payload.get("revision", revision) == revision, "Stale revision. Reload before extraction.")
+        rows = [b for b in local_rows(root, engine.subject("projects/" + project)) if engine.active(b)]
+    # No lock spans an external callback. A second revision check protects the preview.
+    request = {"instructions": extraction.INSTRUCTIONS, "excerpts": dict(notes)}
+    if packet:
+        return {"status": "classification_request", "revision": revision,
+                "request": request, "skipped": skipped}
+    if "labels" in payload:
+        require("revision" in payload and isinstance(payload["labels"], list),
+                "Provide the packet revision and a list of labels")
+    require(classify is None or "labels" not in payload, "Choose one classifier")
+    labels = payload.get("labels")
+    if classify is not None and notes:
+        labels = classify(request)
+        require(isinstance(labels, list), "Classifier must return a list")
+    events = extraction.extract(engine, notes, labels, skipped)
+    events, repeated = extraction.reconcile(events, rows, candidate, topic, engine.norm)
+    skipped.extend(repeated)
+    if not events:
+        return {"status": "no_changes", "revision": revision, "skipped": skipped}
+    categories = ", ".join(dict.fromkeys(e["type"] for e in events))
+    proposal = {"revision": revision, "project": project, "context": context,
+                "summary": f"Reviewed {project} changes ({categories}).", "events": events}
+    review = checkpoint(root, project, context, proposal)
+    if all(change["action"] in ("unchanged", "already_pending", "skip") for change in review["changes"]):
+        return {"status": "no_changes", "revision": revision, "skipped": skipped}
+    return {"status": "draft", "proposal": proposal, "review": review, "skipped": skipped}
+
+
+def confirm(root, project, context, proposal, reader, writer):
+    """Only the trusted terminal can provide the decision. Never consume it from stdin."""
+    require(reader.isatty() and writer.isatty(), "Interactive terminal required")
+    if isinstance(proposal, dict) and proposal.get("status") == "draft":
+        # Discard any previous preview and digest. Only the locally regenerated view is trusted.
+        proposal = proposal["proposal"]
+    preview = checkpoint(root, project, context, proposal)
+    writer.write(json.dumps(preview, indent=2, ensure_ascii=True) + "\n")
+    writer.write("Commit this checkpoint? Type SAVE to confirm: ")
+    writer.flush()
+    if reader.readline().rstrip("\r\n") != "SAVE":
+        return {"status": "cancelled"}
+    return checkpoint(root, project, context, proposal, approval=preview["digest"])
+
+
+def unique_keys(pairs):
+    data = {}
+    for key, value in pairs:
+        require(key not in data, "Duplicate JSON key")
+        data[key] = value
+    return data
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--root", required=True, type=Path)
     cli.add_argument("--project", required=True)
     cli.add_argument("--context", default="default")
     commands = cli.add_subparsers(dest="command", required=True)
-    for op in ("resume", "tasks", "preferences", "questions", "review"):
+    for op in ("resume", "tasks", "preferences", "questions", "review", "draft", "packet", "confirm"):
         commands.add_parser(op)
     ask = commands.add_parser("ask")
     ask.add_argument("question")
@@ -312,10 +377,17 @@ def main():
     args = cli.parse_args()
     scope = (args.root, args.project, args.context)
     try:
-        if args.command in ("review", "save"):
+        if args.command in ("review", "save", "draft", "packet", "confirm"):
             raw = sys.stdin.buffer.read(65537)
             require(len(raw) <= 65536, "Checkpoint exceeds 64 KiB")
-            result = checkpoint(*scope, json.loads(raw), approval=getattr(args, "approval", None))
+            payload = json.loads(raw, object_pairs_hook=unique_keys)
+            if args.command in ("draft", "packet"):
+                result = draft(*scope, payload, packet=args.command == "packet")
+            elif args.command == "confirm":
+                with open("/dev/tty", "r", encoding="utf-8") as reader, open("/dev/tty", "w", encoding="utf-8") as writer:
+                    result = confirm(*scope, payload, reader, writer)
+            else:
+                result = checkpoint(*scope, payload, approval=getattr(args, "approval", None))
         elif args.command == "ask":
             result = answer(*scope, args.question, args.mode)
         else:
