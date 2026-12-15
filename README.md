@@ -1,8 +1,8 @@
 # AI-PersonalAssistant
 
-An assistant should be able to pick up a project in a fresh conversation, explain a previous decision and say when the answer is missing. The first component is **mem**, a portable Markdown memory engine for one person using multiple AI agents.
+Resume a project in a fresh conversation, check the reason behind a decision and track what remains open. **mem** stores portable Markdown records. **assistant.py** selects evidence, tracks tasks and prepares changes for review. Both run locally with Python and Git.
 
-[Agent instructions](SYSTEM.md) · [Command reference](docs/commands.md) · [Design decisions](docs/design.md) · [Synthetic tests](tests/test_memory.py)
+[Project assistant](docs/assistant.md) · [Agent instructions](SYSTEM.md) · [Command reference](docs/commands.md) · [Design decisions](docs/design.md) · [Synthetic tests](tests/test_memory.py)
 
 ## What it remembers
 
@@ -14,6 +14,20 @@ Suppose Atlas used CSV because an offline reader needed it. The reader changes a
 | What is left on Atlas? | Active blocks in `projects/atlas.md` |
 | What did we use before? | Linked decisions via `search --history` and `show` |
 | Do we know the user's address? | If there is no evidence, say it is not stored |
+
+## One assistant session
+
+With a fictional, previously initialized folder, a host can ask for a project handoff or a focused answer.
+
+```sh
+python3 assistant.py --root "$VAULT" --project atlas --context work resume
+python3 assistant.py --root "$VAULT" --project atlas --context work ask "Why did we choose TSV?"
+python3 assistant.py --root "$VAULT" --project atlas --context work tasks
+```
+
+The assistant quotes matching blocks with their IDs. At session close, a trusted host can submit structured events. A replacement requires the active ID. If the same title already has a different value, the assistant flags the conflict for review. Nothing is saved during a lookup or preview.
+
+[See an example checkpoint and approval flow](docs/assistant.md#review-a-session-checkpoint) · [Assistant tests](tests/test_assistant.py)
 
 ## How it works
 
@@ -38,7 +52,7 @@ A subject is one readable file with addressable blocks. Each block has a permane
 
 ## Code and data stay separate
 
-This is the **public source repository**. It ships the tool and policy. The optional initialization command creates a separate local Git folder outside the source checkout. It copies the executable and policy, seeds empty profiles, index and inbox, and configures no remote. Never put actual memory in this project, its examples, test fixtures, issues or pull requests.
+This is the **public source repository**. It ships the memory engine, assistant and policy. The optional initialization command creates a separate local Git folder outside the source checkout. It copies the executable and policy, seeds empty profiles, index and inbox, and configures no remote. Never put actual memory in this project, its examples, test fixtures, issues or pull requests.
 
 **Requirements** — Python 3.10+, Git and a POSIX filesystem with advisory file locks. No third-party Python dependencies, hosted service, model credentials or database.
 
@@ -53,10 +67,11 @@ python3 -m unittest discover -s tests -v
 | Stage | Scope | Status |
 | --- | --- | --- |
 | Memory engine | Files, IDs, contexts, explicit capture, reviewed consolidation, history, maintenance and regression checks | Implemented, experimental |
-| Assistant | Automatic tool selection, evidence-backed answers, proposals, consent and task workflows | Planned |
+| Project assistant | Rule-based routing, evidence-backed answers, project tasks, questions and reviewed checkpoints | Implemented, experimental |
+| Model integration | Conversation interpretation, proposal extraction and trusted approval UI | Planned |
 | Real evaluation | User-approved workloads, cross-agent handoff, missed memories and privacy review | Deferred |
 | Integrations | Private synchronization, optional MCP access and provider-specific adapters | Deferred |
 
-A file-capable agent can use the protocol today if it can run the tool in a trusted private environment. Hosted chat project uploads are snapshots. No automatic write-back, synchronization or assistant runtime is included.
+A file-capable agent can use the protocol today if it can run the tool in a trusted private environment. Hosted chat project uploads are snapshots. Live providers, background capture and network synchronization remain outside this release.
 
 The earlier JavaScript prototype is preserved at [52945e7](https://github.com/GS-Professional/AI-PersonalAssistant/tree/52945e714ecc7b04f504d315a710eab53ff21024). Its storage format differs from this implementation. The design draws on [Waku Agent](https://github.com/ShenSeanChen/waku-agent) for selective retrieval and batched consolidation.

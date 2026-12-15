@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""Local project assistant. All model-facing operations return data, never shell commands."""
+import argparse
+import hashlib
+import hmac
+import json
+import re
+import subprocess
+import sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+
+# Import the trusted sibling CLI, never executable code from a supplied memory root.
+_loader = SourceFileLoader("memory_engine", str(Path(__file__).resolve().with_name("mem")))
+engine = module_from_spec(spec_from_loader(_loader.name, _loader))
+_loader.exec_module(engine)
+require = engine.require
+TASK = re.compile(r"^Task \[(open|blocked|done)\] (.+)$")
+SLOTS = {"goal": "Goal", "progress": "Progress", "next": "Next action", "blocker": "Blocker"}
+SKIP_WORDS = set("""
+a an the are is was were do does did what where how who when why which in and or for from of
+at about to with me my our you we i have has had it on this that now please tell recall remember
+show give project projects current currently can could would should before previously earlier history
+""".split())
+
+
+def words(text):
+    return set(re.findall(r"\w+", text.casefold()))
+
+
+def route(question):
+    """Small local fallback. A host can explicitly select a mode for other languages."""
+    q = engine.norm(question).rstrip("?!.,")
+    if q in {"resume", "continue", "pick up where we left off"} or re.search(
+            r"\b(where were we|where did we leave off|catch me up|project status)\b", q):
+        return "resume"
+    if re.search(r"\b(previously|before|histor(?:y|ical)|used to|superseded|archived)\b", q):
+        return "history"
+    if re.search(r"\b(my preferences?|how (?:do|would) i (?:like|prefer)|my answer style)\b", q):
+        return "preferences"
+    if re.search(r"\b(what(?:'s| is) (?:left|next)|next (?:steps?|actions?)|tasks?|pending|todo|to do|blockers?|blocked)\b", q):
+        return "tasks"
+    if re.search(r"\b(my|we|our|project|remember|recall|decided?|decision|chosen|choose|chose|agreed)\b", q):
+        return "search"
+    return "skip"
+
+
+def task_state(row):
+    match = TASK.fullmatch(row["title"])
+    return match[1] if match else None
+
+
+def priority(row):
+    title = row["title"]
+    return {"Goal": 0, "Progress": 1, "Blocker": 2, "Next action": 3}.get(
+        title, {"blocked": 2, "open": 4, "done": 7}.get(task_state(row), 5 if row["kind"] == "decision" else 6))
+
+
+def score(row, terms):
+    title, text = words(row["title"]), words(row["text"])
+    return 3 * len(terms & title) + len(terms & (text - title))
+
+
+def local_rows(root, name):
+    if not engine.file_at(root, name).exists():
+        return []
+    return engine.parse(name, engine.read(root, name))[1]
+
+
+def pending_questions(notes, project):
+    """Line numbers are meaningful only at the accompanying Git revision."""
+    prefix = f"? {project} / "
+    result = {}
+    for i, note in enumerate(notes, 1):
+        body = note.partition(" — ")[2]
+        if body.startswith(prefix):
+            result[i] = body[len(prefix):]
+    return result
+
+
+def answer(root, project, context, question="", mode="auto"):
+    """Return bounded extractive evidence for one project or one chosen SOUL."""
+    path = engine.subject("projects/" + engine.slug(project))
+    profile = engine.soul(context)
+    require(mode in {"auto", "resume", "tasks", "search", "preferences", "history", "skip", "questions"}, "Unknown mode")
+    if mode == "auto":
+        mode = route(question)
+        if mode == "skip" and engine.slug(project) in re.findall(r"[\w-]+", question.casefold()):
+            mode = "search"
+    if mode == "skip":
+        return {"status": "skipped", "evidence": [], "answer": "No memory lookup requested."}
+
+    root = Path(root).resolve()
+    with engine.locked(root, False, 10):
+        require(engine.file_at(root, profile).exists(), "Unknown context")
+        require(not engine.git(root, "status", "--porcelain"), "Review uncommitted edits before recall.")
+        revision = engine.head(root)
+        if mode == "questions":
+            notes = [line for line in engine.read(root, "inbox.md").splitlines()[1:] if line]
+            pending = pending_questions(notes, project)
+            return {"project": project, "context": context, "revision": revision,
+                    "status": "found" if pending else "not_stored", "questions": pending}
+        name = profile if mode == "preferences" else path
+        rows = local_rows(root, name)
+        if mode == "history":
+            rows += local_rows(root, "archive/" + path)
+            rows = [r for r in rows if r["status"] != "active" and r["source"] != "ai-suggested"]
+        else:
+            rows = [r for r in rows if engine.active(r)]
+    terms = words(question) - SKIP_WORDS - words(project)
+    rows.reverse()  # Last entry wins a date tie in display order only.
+    rows.sort(key=lambda r: r["updated"], reverse=True)
+    if mode == "tasks":
+        rows = [r for r in rows if task_state(r) in ("open", "blocked") or r["title"] in ("Blocker", "Next action")]
+        if words(question) & {"blocker", "blockers", "blocked"}:
+            rows = [r for r in rows if task_state(r) == "blocked" or r["title"] == "Blocker"]
+        rows.sort(key=priority)
+    elif mode == "resume":
+        rows.sort(key=priority)
+    elif mode == "preferences":
+        rows = [r for r in rows if r["kind"] == "preference"]
+    else:
+        decision = bool(terms & {"decide", "decided", "decision", "decisions", "choose", "chose", "chosen", "agreed"})
+        if decision:
+            rows = [r for r in rows if r["kind"] == "decision"]
+            terms -= {"decide", "decided", "decision", "decisions", "choose", "chose", "chosen", "agreed"}
+        if terms:
+            rows = [r for r in rows if score(r, terms)]
+            rows.sort(key=lambda r: score(r, terms), reverse=True)
+        elif not decision and mode == "search":
+            rows = []
+
+    budget = {"preferences": 400, "history": 1000, "resume": 2000}.get(mode, 1500)
+    evidence, lines = [], []
+    for row in rows:
+        label = "Uncertain · " if row["confidence"] == "low" else ""
+        if mode == "history":
+            label += row["status"].capitalize() + " · "
+        line = f"{label}{row['title']} — {row['text']} [{row['id']}]"
+        cost = engine.size(line) + 1
+        if cost > budget or len(lines) >= 8:
+            continue
+        lines.append(line)
+        budget -= cost
+        evidence.append({k: row[k] for k in ("id", "source", "source_ref", "confidence", "updated", "status",
+                                             "supersedes", "superseded_by") if k in row})
+    missing = "No matching evidence in the selected scope." if rows == [] else "Narrow the lookup."
+    return {"status": "found" if lines else ("omitted" if rows else "not_stored"),
+            "project": project, "context": context, "revision": revision, "mode": mode,
+            "answer": "\n".join(lines) or missing, "evidence": evidence, "omitted": len(rows) - len(lines)}
+
+
+
+def candidate(event):
+    """Validate host assertions. A suggestion or a temporary turn is never evidence."""
+    engine.options(event, ("type", "source", "text"),
+                   ("type", "source", "text", "title", "state", "replaces", "source_ref", "confidence"))
+    category = event["type"]
+    require(category in (*SLOTS, "task", "decision", "fact", "question", "temporary"), "Unknown event type")
+    require(event["source"] in engine.SOURCES, "Invalid source")
+    text = engine.clean(event["text"])
+    if event["source"] == "ai-suggested" or category == "temporary" or engine.NOISE.search(text):
+        return None
+    if category == "question":
+        return {"text": text}
+    if category in SLOTS:
+        require("title" not in event, "This event has a fixed title")
+        title = SLOTS[category]
+    else:
+        title = engine.clean(event.get("title"), maximum=80)
+        require(engine.norm(title) not in {engine.norm(t) for t in SLOTS.values()} and
+                not title.casefold().startswith("task ["), "Reserved project title")
+    if category == "task":
+        require(event.get("state") in ("open", "blocked", "done"), "Expected open, blocked or done")
+        title = f"Task [{event['state']}] {title}"
+        text = event["state"].capitalize() + " · " + text
+    else:
+        require("state" not in event, "Only tasks have state")
+    value = {"kind": "decision" if category == "decision" else "fact", "title": title, "text": text,
+             "source": event["source"], "confidence": event.get("confidence", "medium")}
+    if event.get("source_ref"):
+        value["source_ref"] = engine.clean(event["source_ref"])
+    if event["source"] == "document":
+        require(value.get("source_ref"), "Document requires source_ref")
+    return value
+
+
+def topic(title):
+    match = TASK.fullmatch(title)
+    return ("task", engine.norm(match[2])) if match else ("claim", engine.norm(title))
+
+
+def build_plan(memory, project, payload):
+    """Translate reviewed events into the same actions used by mem consolidate."""
+    engine.options(payload, ("revision", "project", "context", "summary", "events"),
+                   ("revision", "project", "context", "summary", "events", "read", "resolve"))
+    require(payload["revision"] == engine.head(memory.root), "Stale revision. Reload before review.")
+    require(payload["project"] == project and payload["context"] == memory.context, "Scope mismatch")
+    events = payload["events"]
+    require(isinstance(events, list) and len(events) <= 24, "Expected up to 24 events")
+    path = engine.subject("projects/" + project)
+    current = [b for b in memory.rows.get(path, []) if b["status"] == "active"]
+    # Supersession mutates engine rows. Keep the reviewed before-image stable.
+    known = {b["id"]: dict(b) for b in current if engine.active(b)}
+    actions, report, retired, touched = [], [], set(), set()
+    pending = pending_questions(memory.notes(), project)
+    resolve = payload.get("resolve", [])
+    require(isinstance(resolve, list) and all(type(i) is int and i in pending for i in resolve)
+            and len(set(resolve)) == len(resolve), "Invalid question for this project and revision")
+    for i in resolve:
+        actions.append({"op": "drop", "line": i})
+        report.append({"action": "resolve", "line": i, "question": pending.pop(i)})
+    for index, event in enumerate(events, 1):
+        item = candidate(event)
+        if not item:
+            report.append({"event": index, "action": "skip"})
+            continue
+        replace = event.get("replaces")
+        if "replaces" in event:
+            require(replace in known and event["type"] != "question", "Invalid replacement in this project")
+        action = {"op": "ask"}
+        conflicting = []
+        if event["type"] != "question":
+            key = topic(item["title"])
+            require(key not in touched, "Combine repeated topics before review")
+            touched.add(key)
+            matches = [b for b in current if topic(b["title"]) == key]
+            duplicate = next((b for b in known.values() if engine.norm(b["text"]) == engine.norm(item["text"])), None)
+            if replace:
+                old = known[replace]
+                require(topic(old["title"]) == key and old["kind"] == item["kind"],
+                        "Replacement must match the original topic and kind")
+                require(not duplicate or duplicate["id"] == replace, "Another claim already has this text")
+            if duplicate and not (matches and duplicate not in matches):
+                report.append({"event": index, "action": "unchanged", "id": duplicate["id"]})
+                continue
+            if matches and (len(matches) != 1 or not replace):
+                conflicting = [b["id"] for b in matches]
+            elif replace:
+                retired.add(replace)
+                action = {"op": "supersede", "id": replace,
+                          **{k: v for k, v in item.items() if k != "kind"}}
+            else:
+                action = {"op": "add", "group": "projects", "about": project, **item}
+
+        if action["op"] == "ask":
+            note = f"{project} / {item.get('title', 'Question')} — {item['text']}"
+            engine.clean(note, maximum=700)
+            question = note.split(" / ", 1)[1]
+            if question in pending.values():
+                report.append({"event": index, "action": "already_pending"})
+                continue
+            pending[len(memory.notes()) + 1] = question
+            report.append({"event": index, "action": "ask", "note": note, "conflicts": conflicting})
+        else:
+            note = item["text"]
+            report.append({"event": index, "action": action["op"], "after": item,
+                           "before": known.get(replace)})
+        # These notes only exist in RAM. prepare_batch consumes reviewed rows and
+        # preserves open questions and the original inbox in the same commit.
+        memory.inbox += f"- {engine.DATE} — {note}\n"
+        actions.append({**action, "line": len(memory.notes())})
+
+    read = payload.get("read", [])
+    require(isinstance(read, list) and all(k in known for k in read), "Read IDs must be active in this project")
+    summary = engine.clean(payload["summary"])
+    require(not engine.NOISE.search(summary), "Omit assistant operating state from the summary")
+    batch = {"actions": actions, "summary": summary, "context": memory.context,
+             "revision": payload["revision"], "read": sorted(set(read) - retired)}
+    if path in memory.rows or any(a["op"] == "add" for a in actions):
+        batch["project"] = project
+    return batch, report
+
+
+def checkpoint(root, project, context, payload, *, approval=None):
+    """Preview by default. A trusted host supplies the digest only after human review."""
+    root = Path(root).resolve()
+    project = engine.slug(project)
+    with engine.locked(root, approval is not None, 10):
+        require(not engine.git(root, "status", "--porcelain"), "Working tree changed. Reconcile first.")
+        memory = engine.Memory(root, context)
+        memory.check()
+        batch, report = build_plan(memory, project, payload)
+        session, changes, _ = engine.prepare_batch(memory, batch)
+        files = memory.changes()
+        review = {"project": project, "context": context, "revision": batch["revision"],
+                  "date": engine.DATE, "summary": batch["summary"], "changes": report,
+                  "mark_read": batch["read"], "inbox_remaining": len(memory.notes())}
+        raw = json.dumps([str(root), payload, review], sort_keys=True, allow_nan=False)
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        if approval is None:
+            return {**review, "status": "preview", "digest": digest}
+        require(isinstance(approval, str) and hmac.compare_digest(digest, approval), "Approval does not match preview")
+        revision = engine.commit(root, files, f"checkpoint {session} {project}", report=False)
+        return {"status": "saved", "revision": revision, "session": session,
+                "records": [b["id"] for _, _, b in changes], "inbox_remaining": len(memory.notes())}
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--root", required=True, type=Path)
+    cli.add_argument("--project", required=True)
+    cli.add_argument("--context", default="default")
+    commands = cli.add_subparsers(dest="command", required=True)
+    for op in ("resume", "tasks", "preferences", "questions", "review"):
+        commands.add_parser(op)
+    ask = commands.add_parser("ask")
+    ask.add_argument("question")
+    ask.add_argument("--mode", choices=("auto", "search", "history", "skip"), default="auto")
+    commands.add_parser("save").add_argument("--approval", required=True)
+    args = cli.parse_args()
+    scope = (args.root, args.project, args.context)
+    try:
+        if args.command in ("review", "save"):
+            raw = sys.stdin.buffer.read(65537)
+            require(len(raw) <= 65536, "Checkpoint exceeds 64 KiB")
+            result = checkpoint(*scope, json.loads(raw), approval=getattr(args, "approval", None))
+        elif args.command == "ask":
+            result = answer(*scope, args.question, args.mode)
+        else:
+            result = answer(*scope, mode=args.command)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    except (engine.Refusal, engine.Empty, OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as exc:
+        print(json.dumps({"error": str(exc)[:240]}), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

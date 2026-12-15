@@ -152,7 +152,7 @@ def locked(root, write, wait):
         yield
 
 
-def commit(root, changes, message):
+def commit(root, changes, message, *, report=True):
     pending = {k: v for k, v in changes.items() if read(root, k, "") != v}
     if not pending:
         raise Empty("No changes")
@@ -160,7 +160,10 @@ def commit(root, changes, message):
         replace(root, name, content)
     git(root, "add", "--", *pending)
     git(root, "commit", "-qm", "mem: " + message, "--", *pending)
-    print("Committed", head(root)[:12], message)
+    revision = head(root)
+    if report:
+        print("Committed", revision[:12], message)
+    return revision
 
 
 def encode(b):
@@ -592,37 +595,17 @@ def options(data, required, allowed):
             "Missing or unexpected plan fields")
 
 
-def consolidate(mem, args):
-    notes = mem.notes()
+def prepare_batch(mem, data):
+    """Validate a proposed session against the locked worktree, in memory only."""
     rev = head(mem.root)
-    if not args.plan:
-        print("Revision", rev)
-        for i, note in enumerate(notes, 1):
-            print(i, note)
-        log = f"sessions/{DATE}.md"
-        if log in mem.rows:
-            print("Latest session:", mem.rows[log][-1]["title"] if mem.rows[log] else "none")
-        if not sys.stdin.isatty():
-            print("Supply --plan FILE or --plan - for reviewed decisions.")
-            return None
-        actions = []
-        for i in range(1, len(notes) + 1):
-            value = input(f"Note {i}: JSON change, skip, ask or drop [skip] ").strip()
-            if value in ("", "skip"):
-                continue
-            item = {"op": value} if value in ("ask", "drop") else json.loads(value)
-            actions.append({**item, "line": i})
-        data = {"revision": rev, "actions": actions, "summary": input("Session summary: ")}
-    else:
-        raw = sys.stdin.read() if args.plan == "-" else Path(args.plan).read_text(encoding="utf-8")
-        data = json.loads(raw)
+    notes = mem.notes()
     options(data, ("revision", "actions", "summary"), ("revision", "actions", "summary", "read", "project", "context"))
-    if args.plan:
-        require(data.get("context", "default") == args.context, "Plan context mismatch")
+    require(data.get("context", "default") == mem.context, "Plan context mismatch")
     require(data["revision"] == rev, "Stale plan. Reload inbox and review changes.")
     require(isinstance(data["actions"], list) and isinstance(data.get("read", []), list), "Invalid batch")
     handled = set()
     changes = []
+    dropped = []
     for action in data["actions"]:
         options(action, ("line", "op"), ("line", "op", "id", "text", "title", "source", "source_ref",
                                          "about", "kind", "group", "confidence"))
@@ -634,7 +617,7 @@ def consolidate(mem, args):
             notes[i-1] = prefix + " — ? " + note.removeprefix("? ")
             continue
         if op == "drop":
-            print("Drop inbox line", i)
+            dropped.append(i)
         if op != "drop":
             require(op in ("add", "update", "supersede"), "Unsupported consolidation action")
             if op == "update":
@@ -666,6 +649,39 @@ def consolidate(mem, args):
     session = mem.add(entry, log=True)
     mem.check()
     require(not mem.oversized(), "Over-budget subject. Split or archive first.")
+    return session, changes, dropped
+
+
+def consolidate(mem, args):
+    notes = mem.notes()
+    rev = head(mem.root)
+    if not args.plan:
+        print("Revision", rev)
+        for i, note in enumerate(notes, 1):
+            print(i, note)
+        log = f"sessions/{DATE}.md"
+        if log in mem.rows:
+            print("Latest session:", mem.rows[log][-1]["title"] if mem.rows[log] else "none")
+        if not sys.stdin.isatty():
+            print("Supply --plan FILE or --plan - for reviewed decisions.")
+            return None
+        actions = []
+        for i in range(1, len(notes) + 1):
+            value = input(f"Note {i}: JSON change, skip, ask or drop [skip] ").strip()
+            if value in ("", "skip"):
+                continue
+            item = {"op": value} if value in ("ask", "drop") else json.loads(value)
+            actions.append({**item, "line": i})
+        data = {"revision": rev, "actions": actions, "summary": input("Session summary: ")}
+    else:
+        raw = sys.stdin.read() if args.plan == "-" else Path(args.plan).read_text(encoding="utf-8")
+        data = json.loads(raw)
+    if not args.plan:
+        data["context"] = mem.context
+    session, changes, dropped = prepare_batch(mem, data)
+    summary = data["summary"]
+    for i in dropped:
+        print("Drop inbox line", i)
     for op, name, b in changes:
         print(op, name, b["title"], "|", b["source"], b["confidence"], "|", b["text"])
     print("Session:", summary, "| inbox remaining:", len(mem.notes()))

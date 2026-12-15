@@ -71,7 +71,7 @@ Maintenance is a review operation. It proposes marking facts and episodes stale 
 
 ## What comes next
 
-1. Build an assistant loop around the commands. Bind the approved context, answer with evidence, propose a checkpoint and report successful writes. Keep side effects behind explicit permissions.
+1. Extend the [local project assistant](assistant.md) with a host adapter that interprets conversations, prepares structured events and collects user approval outside the model. Keep side effects behind explicit permissions.
 2. Evaluate end-to-end answers and handoffs using opt-in workloads after the assistant exists. Measure unsupported claims, forgotten decisions, false retrieval, stale recall, wrong-context preferences and retrieval cost.
 3. Decide where the private folder lives and which adapters are useful. Revisit semantic indexing only if the evidence justifies it.
 
