@@ -237,3 +237,37 @@ class Contract(unittest.TestCase):
                     self.assertIn("id: " + expected, self.call("show", expected))
                 else:
                     self.assertIn("No matching memory", output)
+
+    def test_change_summary_and_manual_loss_guard(self):
+        rev = self.revision()
+        self.call("changes", rev, code=1)
+        key = self.add()
+        self.assertIn(key, self.call("changes", rev))
+        (self.root / "projects/atlas.md").write_text("# atlas\n\n")
+        self.call("git", "bad edit", code=2)
+
+    def test_decay_is_reviewed_and_facts_can_be_verified(self):
+        import datetime
+        key = self.add("weather", "fact", "Forecasts are provisional.")
+        path = self.root / "knowledge/weather.md"
+        old = (datetime.date.today() - datetime.timedelta(days=185)).isoformat()
+        path.write_text(re.sub(r"\d{4}-\d{2}-\d{2}", old, path.read_text()))
+        self.call("git", "fixture dates")
+        before = self.revision()
+        self.assertIn("stale", self.call("maintain"))
+        self.assertEqual(before, self.revision())
+        self.call("maintain", "--apply")
+        self.call("search", "provisional", code=1)
+        self.assertIn(key, self.call("search", "provisional", "--history"))
+        self.call("verify", key, "--source", "user")
+        self.assertIn(key, self.call("search", "provisional"))
+        self.assertNotIn(key, self.call("maintain"))
+        self.call("lint")
+
+    def test_index_and_retrieval_budget(self):
+        for i in range(10):
+            self.add("atlas", "fact", f"Item {i} " + "a" * 240, "--group", "projects")
+        self.assertLessEqual(len((self.root / "INDEX.md").read_bytes()), 400)
+        self.assertLessEqual(len(self.call("load", "--subject", "projects/atlas").encode()), 2800)
+        self.assertLessEqual(len(self.call("search", "item").encode()), 1000)
+        self.call("lint", code=3)

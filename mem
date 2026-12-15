@@ -199,6 +199,7 @@ def validate(b, name):
 def parse(name, content):
     title, _, rest = content.partition("\n")
     require(title.startswith("# ") and title[2:].strip(), f"{name} missing title")
+    clean(title[2:], maximum=120)
     blocks = []
     position = 0
     for match in BLOCK.finditer(rest):
@@ -344,6 +345,17 @@ class Memory:
         if op == "add":
             return self.add(data)
         key = data["id"]
+        if op == "verify":
+            name, b = self.get(key)
+            require(b["status"] == "stale" and b["kind"] == "fact", "Only stale facts can be verified")
+            require(data["source"] != "ai-suggested", "Verification needs evidence")
+            b.update(source=data["source"], updated=DATE, status="active",
+                     confidence=data.get("confidence") or "medium")
+            b.pop("source_ref", None)
+            if data.get("source_ref"):
+                b["source_ref"] = data["source_ref"]
+            self.touched.add(name)
+            return key
         name, b = self.get(key, editable=True)
         self.touched.add(name)
         if op == "supersede":
@@ -420,7 +432,7 @@ class Memory:
                 for b in current:
                     actions[b["id"]] = "inactive project"
             for b in rows:
-                if active(b) and b["kind"] in ("fact", "episode") and age(b["last_read"]) > 180:
+                if active(b) and b["kind"] in ("fact", "episode") and age(max(b["last_read"], b["updated"])) > 180:
                     actions.setdefault(b["id"], "stale")
                 if "superseded_by" in b or "supersedes" not in b:
                     continue
@@ -625,11 +637,19 @@ def consolidate(mem, args):
             print("Drop inbox line", i)
         if op != "drop":
             require(op in ("add", "update", "supersede"), "Unsupported consolidation action")
+            if op == "update":
+                options(action, ("op", "line", "id"), ("op", "line", "id", "title", "text", "confidence", "source_ref"))
+            elif op == "supersede":
+                options(action, ("op", "line", "id", "source", "text"),
+                        ("op", "line", "id", "source", "text", "source_ref", "title", "confidence"))
+            else:
+                require("id" not in action, "New claims cannot supply IDs")
             key = mem.act(op, action)
             name, b = mem.get(key)
             changes.append((op, name, b))
         notes[i-1] = ""
     mem.inbox = "# Inbox\n\n" + "".join(n + "\n" for n in notes if n)
+    require(len({b["id"] for _, _, b in changes}) == len(changes), "Duplicate block edit in plan")
     for key in data.get("read", []):
         name, b = mem.get(key)
         require(active(b) and not name.startswith("sessions/"), "Only active subject blocks can be marked read")
@@ -670,6 +690,11 @@ def manual_commit(mem, message):
     allowed = set(mem.rows) | {"inbox.md", "INDEX.md"}
     names = edited + unknown
     require(all(n in allowed and file_at(root, n).exists() for n in names), "Unexpected or deleted file")
+    for name in edited:
+        if name in mem.rows:
+            original = git(root, "show", "HEAD:" + name)
+            previous_ids = set(re.findall(r"<!-- id: (" + ID + r")", original))
+            require(previous_ids <= mem.by_id.keys(), "Manual edit dropped a block. Restore or archive it.")
     new_index = mem.index()
     if read(root, "INDEX.md", "") != new_index:
         replace(root, "INDEX.md", new_index)
@@ -692,6 +717,12 @@ def parser():
     commands.add_parser("init").add_argument("target")
     commands.add_parser("load").add_argument("--subject")
     commands.add_parser("head")
+    commands.add_parser("changes").add_argument("since")
+    verification = commands.add_parser("verify")
+    verification.add_argument("id")
+    verification.add_argument("--source", choices=("document", "user"), required=True)
+    verification.add_argument("--source-ref")
+    verification.add_argument("--confidence", choices=LEVELS)
     commands.add_parser("index").add_argument("--full", action="store_true")
     commands.add_parser("lint")
     commands.add_parser("capture").add_argument("text")
@@ -732,6 +763,13 @@ def dispatch(root, a):
     require(file_at(root, soul(a.context)).exists(), "Unknown context")
     if op == "head":
         return print(head(root))
+    if op == "changes":
+        require(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", a.since), "Supply the full earlier revision")
+        git(root, "merge-base", "--is-ancestor", a.since, "HEAD")
+        result = git(root, "log", "--format=%h %s", a.since + "..HEAD")
+        if not result:
+            raise Empty("No changes")
+        return bounded((line + "\n" for line in result.splitlines()), 1000)
     if op == "load":
         return load(root, a)
     if op == "search":
@@ -788,7 +826,7 @@ def main():
         if a.op == "init":
             init(a.target)
         else:
-            readonly = a.op in ("load", "show", "head", "search", "lint") or (a.op == "index" and a.full)
+            readonly = a.op in ("load", "show", "head", "search", "lint", "changes") or (a.op == "index" and a.full)
             root = a.root.resolve()
             with locked(root, not readonly, a.wait):
                 dispatch(root, a)

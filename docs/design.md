@@ -1,0 +1,78 @@
+# Portable memory design
+
+## Resolved choices
+
+| Question | v1 decision |
+| --- | --- |
+| Multiple agents | One writer at a time in a shared working tree. Other writers wait for the lock. The host hands off the latest revision between agents. |
+| Forgetting | Archive with a reason. Preserve working-tree history and Git history. No purge command. |
+| Consolidation input | Inbox plus relevant daily session log. Avoid full transcripts. Track missed facts during later evaluation. |
+| Context | Select the default, work or personal SOUL with `--context`. Subject files and the session index are shared. A context is a preference selector, not an access boundary. |
+| Retrieval gate | The host follows the instruction in SYSTEM.md. If unsure, make a small targeted lookup. No additional model call. |
+| Vectors | Review keyword retrieval after two verified misses for a known block or more than 500 blocks. Inspect the failed cases before adding an index. No automatic switch. |
+
+## Storage contract
+
+The public source repository contains no runtime memory. The tool creates these files in a **separate** folder only when explicitly initialized.
+
+| Path within the private folder | Meaning |
+| --- | --- |
+| `mem`, `SYSTEM.md`, `.mem-v1` | Executable, policy and format marker |
+| `SOUL.md`, `contexts/work/SOUL.md`, `contexts/personal/SOUL.md` | Independent, initially empty profiles |
+| `INDEX.md` | Generated startup map with latest session, outstanding notes and maintenance counts |
+| `people/<slug>.md` | Named people, including situational preferences |
+| `projects/<slug>.md` | Goals, current progress, blockers, next actions and decisions |
+| `knowledge/<slug>.md` | Reusable facts |
+| `workflows/<slug>.md` | Procedures |
+| `inbox.md` | Timestamped unclassified notes |
+| `sessions/YYYY-MM-DD.md` | Session summaries appended during consolidation |
+| `archive/<original-path>` | Retired blocks kept under their original subject |
+
+A file starts with one level-one title. Each claim has a level-two heading, a short body, and one metadata comment. A human can edit Markdown while the CLI is idle. Agents must use the CLI. Unknown fields and unparsed text fail validation to prevent silent loss during a rewrite.
+
+```markdown
+# atlas
+
+## Offline export
+
+Use CSV because the offline reader imports it.
+
+<!-- id: m_k3f9qa
+kind: decision
+about: atlas
+source: user
+confidence: high
+created: 2026-01-15
+updated: 2026-01-15
+last_read: 2026-01-15
+status: active
+-->
+```
+
+IDs are generated from six lowercase letters or digits after `m_` and checked across the folder. Identity and standing preference blocks use `about: self`. The other kinds are fact, decision, procedure and episode. Use `--group projects` to place a fact in a project. A document requires a source reference. Unconfirmed AI suggestions stay out of normal results. Low-confidence records carry an uncertainty warning.
+
+A supersession creates a new ID with `supersedes` and marks the old block `superseded` with `superseded_by`. Both directions are checked. Forgetting archives a block and records its reason. Neither operation edits past commits, other mentions or external copies.
+
+## Retrieval and maintenance
+
+The engine uses **UTF-8 byte limits** as conservative bounds for byte-based tokenizers. They can be much stricter than a provider's token count, especially for non-ASCII text. The visible profile and compact index each get 400 bytes. The optional subject gets 2,000 bytes. Search returns up to 1,000 bytes of headings and evidence labels. Show returns one block within 1,000 bytes. The policy, command diagnostics and a manually requested full map are separate. When entries cannot fit, load fewer complete records and signal omissions. Use targeted search rather than loading every subject.
+
+Load reads the selected profile, index and optional subject. Search and ID lookup scan files locally as needed. Validation and writes scan the collection for global invariants. These disk scans do not feed the entire collection into the assistant. Subject ranking uses recent update dates. Keyword search gives more weight to heading and subject hits than body hits.
+
+Maintenance is a review operation. It proposes marking facts and episodes stale after 180 days without use or updates. It proposes archiving active blocks of a project after 90 days without updates or a linked session. Chains longer than four generations retain the newest two in the subject and move older superseded blocks to the archive. Preferences and identity have no age-based expiry. Reads never touch files. Accepted consolidation plans can advance last-read dates.
+
+## Operational limits
+
+- A POSIX advisory lock covers cooperating clients in **one checkout**. It does not coordinate disconnected clones. Use one host checkout or hand off the latest private revision before another agent starts. No background sync, push, pull or remote creation is implemented.
+- The host chooses the context and controls approval. Explicit writes assume a trusted caller. A shell-capable agent with unrestricted filesystem access can bypass the CLI. Inspect copies of the executable and policy before using them.
+- Writes validate the prospective state, replace each changed file using a same-directory temporary file and commit the batch once. Multiple files do not form a crash-proof filesystem transaction. After an interruption, check `git status`, inspect the diff privately and reconcile it before continuing. Normal writes refuse a dirty working tree. Revert a reviewed commit with Git in the private folder when necessary, then check lint.
+- Memory is plaintext. Restrict access to the entire directory, including Git history. Simple pattern checks cannot recognize every secret. Never provide sensitive values through arguments, plans or logs. An archive is recoverable and cannot satisfy a request for irreversible erasure.
+- A deployment with separate hosts would need a trusted writer service or coordinated handoff, authentication, consent and a recovery procedure. Those are later decisions.
+
+## What comes next
+
+1. Build an assistant loop around the commands. Bind the approved context, answer with evidence, propose a checkpoint and report successful writes. Keep side effects behind explicit permissions.
+2. Evaluate end-to-end answers and handoffs using opt-in workloads after the assistant exists. Measure unsupported claims, forgotten decisions, false retrieval, stale recall, wrong-context preferences and retrieval cost.
+3. Decide where the private folder lives and which adapters are useful. Revisit semantic indexing only if the evidence justifies it.
+
+The test suite exercises a fresh CLI process per request and includes 20 synthetic retrieval questions. These check returned IDs and missing results. Live language-model behavior, hosted project integrations and real user data are outside these checks.
