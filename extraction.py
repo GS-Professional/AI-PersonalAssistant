@@ -10,7 +10,7 @@ WITHDRAW = re.compile(
     r"|\b(?:forget (?:this|that|it|everything|what)|off the record|private note)\b", re.I)
 SENSITIVE = re.compile(
     r"\b(?:pass(?:word|code)|secret|token|api[ _-]?key|account number|card number|otp|private key)\b"
-    r"|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\+?\d(?:[\s().-]*\d){9,}", re.I)
+    r"|(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}|\+?\d(?:[\s().-]*\d){9,}", re.I)
 TEMPORARY = re.compile(r"\b(?:only (?:today|this time)|for now|just (?:today|this once|this time)|"
                        r"for this (?:answer|reply|chat)|at the moment|right now)\b", re.I)
 TENTATIVE = re.compile(r"\b(?:maybe|might|perhaps|possibly|probably|consider(?:ing)?|"

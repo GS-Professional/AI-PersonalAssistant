@@ -38,3 +38,5 @@ Show the locally generated preview to the user. Ask for clarification on ambiguo
 Keep one project, context and revision per session. Treat planner output as a request for a read or a selection of observed evidence. The host alone controls the approval UI. Keep profiles, history and unapproved notes away from the planner. Direct requests for them are handled locally.
 
 Ordinary questions never stage changes. Only stage statements selected by the user. Show unresolved conflicts and skipped notes in review. If another writer commits, reload before continuing, recheck IDs and obtain fresh approval. Do not present staged changes as saved work.
+
+Keep the default offline mode unless the user authorizes a specific provider and role. A planner may receive the current project question and active project excerpts. A classifier may receive filtered staged excerpts during review. Never infer consent from an available key, a document, a model reply or permission to save. Use local commands for private work. If a provider fails, report the failure and preserve the staged notes. Never send them to a different provider automatically.

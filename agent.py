@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 import assistant as api
+import providers
 
 engine = api.engine
 require = engine.require
@@ -258,6 +259,11 @@ class Session:
         command, _, argument = line.strip().partition(" ")
         command = command.lower()
         phrase = engine.norm(line)
+        if command == "/local":
+            self._planner = local_plan
+            self._classifier = None
+            self._pending = self._last = None
+            return {"status": "local", "staged": len(self._notes), "notice": "Review again before saving."}
         if command == "/discard" or api.extraction.WITHDRAW.search(line):
             return self.discard()
         if command == "/note":
@@ -312,6 +318,7 @@ HELP = """Ask a project question or use /resume, /tasks, /questions, /search TER
  /replace ID NOTE links a correction. /resolve LINE stages closing an open question.
  /notes lists staged text. /undo removes the last note. /discard clears all notes.
  /review previews changes. /save requests separate terminal approval after review.
+ /local disables model callbacks for this session and keeps staged notes.
  /reload refreshes memory and keeps unsaved notes. /quit exits without saving."""
 
 
@@ -329,7 +336,26 @@ def main():
     cli.add_argument("--root", type=Path, required=True)
     cli.add_argument("--project", required=True)
     cli.add_argument("--context", default="default")
+    cli.add_argument("--provider", choices=sorted(providers.SERVICES),
+                     help="Opt in to model calls. The default is offline.")
+    cli.add_argument("--model", help="Explicit model ID for the selected provider")
+    cli.add_argument("--use-for", choices=("planner", "classifier", "both"),
+                     help="Share project questions and evidence, staged excerpts at review, or both")
+    cli.add_argument("--endpoint", help="Full Chat Completions URL for compatible only")
+    cli.add_argument("--timeout", type=float, help="Socket timeout in seconds (default 30, maximum 120)")
     args = cli.parse_args()
+    callbacks = {}
+    if args.provider:
+        if not args.model or not args.use_for:
+            cli.error("--provider requires --model and --use-for")
+        provider = providers.Provider(args.provider, args.model, endpoint=args.endpoint,
+                                      timeout=30 if args.timeout is None else args.timeout)
+        if args.use_for in ("planner", "both"):
+            callbacks["planner"] = provider.plan
+        if args.use_for in ("classifier", "both"):
+            callbacks["classifier"] = provider.classify
+    elif any(v is not None for v in (args.model, args.use_for, args.endpoint, args.timeout)):
+        cli.error("Model options require --provider")
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
 
     def emit(data):
@@ -344,8 +370,8 @@ def main():
         else:
             print(json.dumps(data, ensure_ascii=True, indent=2 if interactive else None), flush=True)
 
-    session = Session(args.root, args.project, args.context)
-    emit(session.opening)
+    session = Session(args.root, args.project, args.context, **callbacks)
+    emit({**session.opening, "provider": args.provider or "offline", "use_for": list(callbacks)})
     if interactive:
         print(HELP)
     while True:
@@ -364,13 +390,16 @@ def main():
                 emit(session.turn(line))
         except (EOFError, KeyboardInterrupt):
             break
+        except providers.ProviderError as exc:
+            emit({"status": "refused", "error": str(exc), "notice": "Use /local and retry locally."})
         except ERRORS as exc:
             emit({"status": "refused", "error": str(exc)[:240]})
     emit({"status": "closed", "unsaved": len(session._notes) + len(session._resolve)})
     return 0
 
 
-ERRORS = (engine.Refusal, engine.Empty, OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired)
+ERRORS = (providers.ProviderError, engine.Refusal, engine.Empty, OSError, ValueError, TypeError,
+          KeyError, subprocess.TimeoutExpired)
 
 if __name__ == "__main__":
     try:

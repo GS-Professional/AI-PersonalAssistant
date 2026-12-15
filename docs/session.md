@@ -1,6 +1,6 @@
 # Project sessions
 
-Use [agent.py](../agent.py) for a conversation that spans multiple turns. Each session is bound to a private folder, one project and one SOUL context. It runs locally using Python and Git. The built-in planner uses English rules. A host can supply a model for choosing lookups and classifying selected notes.
+Use [agent.py](../agent.py) for a conversation that spans multiple turns. Each session is bound to a private folder, one project and one SOUL context. The built-in planner uses English rules and runs offline. A host can enable [optional model adapters](providers.md) for choosing lookups and classifying selected notes.
 
 ## Try a fictional handoff
 
@@ -33,7 +33,7 @@ Try staging `/note Parser tests are done.` and inspecting `/review`. The preview
 | Input | Behavior |
 | --- | --- |
 | A project question | Choose relevant lookups, then return cited excerpts. A self-contained request can skip memory entirely. |
-| `/resume` or `continue` | Present the current project handoff. |
+| `/resume` or `continue` | Present the current project handoff. The slash command always stays local. Natural language can invoke an enabled planner. |
 | `/tasks` | Show current open tasks, blockers and next actions. |
 | `/search exports` | Force a local keyword lookup within the project. |
 | `/history CSV` | Look up inactive project records locally. |
@@ -46,6 +46,7 @@ Try staging `/note Parser tests are done.` and inspecting `/review`. The preview
 | `/notes`, `/undo`, `/discard` | Inspect staged notes, remove the latest note or clear all staged changes. |
 | `/review` or `save memory` | Prepare a preview including changes, conflicts, skipped notes and read IDs. |
 | `/save` | In an interactive terminal, ask for approval of the current preview. |
+| `/local` | Disable model callbacks until exit. Keep staged notes, clear the last result and require a fresh review. |
 | `/reload` or `load memory` | Refresh the pinned revision. Retain notes and clear old edit targets, question numbers, read IDs and approvals. |
 | `/quit` | Exit without saving. |
 
@@ -100,4 +101,4 @@ A planner may perform up to three distinct lookups, followed by one selection of
 - A session checks its starting revision before combining observations. If another client commits, reload, inspect the new state and reapply explicit edit targets. The shared lock coordinates clients in one checkout only.
 - Any changed note, new evidence ID, cancellation or day change requires a new review. A successful save records only active project IDs used in returned answers, excluding claims retired by that save.
 - Piped input accepts one plain-text turn per line and produces JSON lines. Piped `/save` is refused. Terminal history and logs belong to the host, so keep them private.
-- The local agent retrieves stored excerpts. It does not answer general knowledge questions, run shell commands, contact services or perform external tasks. No live provider is included. The [session tests](../tests/test_agent.py) exercise local and scripted planning, approval races and cold restarts.
+- The agent retrieves stored excerpts. It does not answer general knowledge questions or give a model shell access. Only an explicitly enabled adapter contacts its configured endpoint. The [session tests](../tests/test_agent.py) exercise local and scripted planning, approval races and cold restarts.

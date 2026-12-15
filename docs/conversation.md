@@ -52,7 +52,7 @@ Only selected user lines are candidates. The original turn list is never committ
 
 ## Optional model classification
 
-A host that already has a model can supply semantic labels. The repository makes no provider request. The model receives eligible excerpts and instructions, without the vault, existing project records, full transcript or access to the approval step.
+A host that already has a model can supply semantic labels. The standalone draft command makes no provider request. An [opt-in session classifier](providers.md) receives eligible excerpts and instructions, without the vault, existing project records, full transcript or access to the approval step.
 
 ### Python adapter
 

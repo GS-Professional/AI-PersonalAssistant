@@ -2,7 +2,7 @@
 
 Resume a project in a fresh conversation, check the reason behind a decision and track what remains open. **mem** stores portable Markdown records. **assistant.py** selects evidence, tracks tasks and prepares changes for review. **agent.py** connects these operations in a multi-turn session. All three run locally with Python and Git.
 
-[Agent session](docs/session.md) · [Conversation drafts](docs/conversation.md) · [Project assistant](docs/assistant.md) · [Agent instructions](SYSTEM.md) · [Command reference](docs/commands.md) · [Design decisions](docs/design.md) · [Synthetic tests](tests/test_memory.py)
+[Agent session](docs/session.md) · [Optional models](docs/providers.md) · [Conversation drafts](docs/conversation.md) · [Project assistant](docs/assistant.md) · [Agent instructions](SYSTEM.md) · [Command reference](docs/commands.md) · [Design decisions](docs/design.md) · [Synthetic tests](tests/test_memory.py)
 
 ## What it remembers
 
@@ -26,6 +26,8 @@ python3 agent.py --root "$VAULT" --project atlas --context work
 Ask “What is blocked and why did we choose CSV?” The local planner can look up tasks and decisions in a single turn. Use `/note` to stage a change, `/review` to inspect it and `/save` to request confirmation. A new conversation can pick up the approved changes with `continue`.
 
 [Walk through a temporary project](docs/session.md#try-a-fictional-handoff) · [See the session tests](tests/test_agent.py)
+
+**Offline by default.** The optional [model adapters](docs/providers.md) let you delegate evidence selection, classification of staged excerpts at review, or both. An external provider can see the data for the selected role. The session constructs answers from local records and keeps approval and Git writes local. Use `/local` to disable model calls for the rest of a session.
 
 For a host that manages its own conversation, individual commands remain available.
 
@@ -64,7 +66,7 @@ A subject is one readable file with addressable blocks. Each block has a permane
 
 This is the **public source repository**. It ships the memory engine, assistant and policy. The optional initialization command creates a separate local Git folder outside the source checkout. It copies the executable and policy, seeds empty profiles, index and inbox, and configures no remote. Never put actual memory in this project, its examples, test fixtures, issues or pull requests.
 
-**Requirements** — Python 3.10+, Git and a POSIX filesystem with advisory file locks. No third-party Python dependencies, hosted service, model credentials or database.
+**Requirements** — Python 3.10+, Git and a POSIX filesystem with advisory file locks. The default mode requires no third-party Python packages, hosted service, model credentials or database.
 
 To check the project in an isolated development environment, run the synthetic suite. It creates temporary Git repositories and discards them afterwards.
 
@@ -80,10 +82,11 @@ python3 -m unittest discover -s tests -v
 | Project assistant | Rule-based routing, evidence-backed answers, project tasks, questions and reviewed checkpoints | Implemented, experimental |
 | Conversation drafts | Local classification, evidence references, optional host model labels and terminal approval | Implemented, experimental |
 | Agent session | Multi-step retrieval, cited answers, conflict resolution and reviewed saves | Implemented, experimental |
-| Provider integration | Live model adapters and evaluation on supported hosts | Planned |
+| Model adapters | OpenAI, Anthropic, Gemini, Z.ai, DeepSeek, Ollama and compatible Chat Completions endpoints | Implemented, synthetic checks only |
+| Live provider evaluation | Check model behavior, latency, costs and retrieval quality on authorized fixtures | Deferred |
 | Real evaluation | User-approved workloads, cross-agent handoff, missed memories and privacy review | Deferred |
-| Integrations | Private synchronization, optional MCP access and provider-specific adapters | Deferred |
+| Integrations | Private synchronization, optional MCP access and hosted project connections | Deferred |
 
-A file-capable agent can use the protocol today if it can run the tool in a trusted private environment. Hosted chat project uploads are snapshots. Live providers, background capture and network synchronization remain outside this release.
+A file-capable agent can use the protocol today if it can run the tool in a trusted private environment. This project treats hosted chat uploads as snapshots. Calling a model API does not connect a hosted chat account, capture background activity or synchronize the memory folder.
 
 The earlier JavaScript prototype is preserved at [52945e7](https://github.com/GS-Professional/AI-PersonalAssistant/tree/52945e714ecc7b04f504d315a710eab53ff21024). Its storage format differs from this implementation. The design draws on [Waku Agent](https://github.com/ShenSeanChen/waku-agent) for selective retrieval and batched consolidation.
