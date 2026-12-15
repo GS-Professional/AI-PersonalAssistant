@@ -146,3 +146,94 @@ class Contract(unittest.TestCase):
         path.write_text(path.read_text() + "malformed\n")
         self.call("lint", code=3)
         self.call("capture", "Change", code=2)
+
+    def test_revised_title_drops_obsolete_terms(self):
+        key = self.add("audio", "fact", "Use a stereo microphone.")
+        self.call("update", key, "--text", "Use a mono microphone.")
+        self.call("search", "stereo", code=1)
+        self.assertIn(key, self.call("search", "mono"))
+        self.assertNotIn("stereo", self.call("show", key))
+
+    def test_previews_do_not_cross_contexts(self):
+        self.call("capture", "Use short updates")
+        data = {"revision": self.revision(), "context": "work", "summary": "Reviewed style.",
+                "actions": [{"op": "add", "line": 1, "kind": "preference", "about": "self",
+                             "source": "user", "text": "Use short updates."}]}
+        self.call("--context", "personal", "consolidate", "--plan", "-", "--apply", data=data, code=2)
+        self.call("--context", "work", "consolidate", "--plan", "-", "--apply", data=data)
+        self.assertIn("Use short updates.", self.call("--context", "work", "load"))
+        self.assertNotIn("Use short updates.", self.call("load"))
+
+    def test_long_chain_keeps_reciprocal_links(self):
+        old = key = self.add()
+        for i in range(4):
+            result = self.call("supersede", key, "--text", f"Use format {i} for compatibility.",
+                               "--source", "user")
+            key = re.search(r"m_\w+", result)[0]
+        self.assertIn(old, self.call("maintain"))
+        self.call("maintain", "--apply")
+        self.assertIn("archive/", self.call("show", old))
+        self.assertIn(key, self.call("search", "format"))
+        self.call("lint")
+
+    def test_manual_edits_lint_and_recovery(self):
+        key = self.add()
+        path = self.root / "projects/atlas.md"
+        original = path.read_text()
+        path.write_text(original.replace("status: active", "status: superseded"))
+        self.call("lint", code=3)
+        path.write_text(original.replace("CSV", "JSON"))
+        self.call("git", "reviewed format edit")
+        self.assertIn("JSON", self.call("show", key))
+        self.call("lint")
+
+    def test_cold_retrieval_cases(self):
+        """Each command starts a fresh interpreter. Evaluate evidence, not model prose."""
+        who = self.add("self", "identity", "I am an illustrator.")
+        style = self.add("self", "preference", "Explain code with examples.")
+        previous = self.add()
+        result = self.call("supersede", previous, "--text", "Adopt TSV for compatibility.",
+                           "--source", "user")
+        choice = re.search(r"m_\w+", result)[0]
+        task = self.add("atlas", "fact", "Pending parser tests.", "--group", "projects")
+        alex = self.add("alex", "preference", "Schedule mornings before eleven.")
+        routine = self.add("planning", "procedure", "Sketch a diagram before coding.")
+        topic = self.add("databases", "fact", "Use FTS5 for local indexing.")
+        other = self.add("boreal", "decision", "Use XML only.")
+        gone = self.add("trains", "fact", "Retired route westbound.")
+        self.call("forget", gone, "--reason", "Obsolete")
+        result = self.call("consolidate", "--plan", "-", "--apply",
+                           data={"revision": self.revision(), "summary": "Agreed on milestones.",
+                                 "project": "atlas", "actions": []})
+        session = re.search(r"m_\w+", result)[0]
+        cases = [
+            ("What do I do?", ["load"], who),
+            ("How do I like code explained?", ["load"], style),
+            ("What is pending on Atlas?", ["load", "--subject", "projects/atlas"], task),
+            ("Which format now?", ["search", "TSV"], choice),
+            ("Why the change?", ["search", "compatibility"], choice),
+            ("What did Atlas use before?", ["search", "CSV", "--history"], previous),
+            ("When does Alex prefer meetings?", ["search", "mornings"], alex),
+            ("Which planning routine?", ["search", "planning"], routine),
+            ("What comes before coding?", ["search", "diagram"], routine),
+            ("Which local index?", ["search", "FTS5"], topic),
+            ("Which other project uses XML?", ["search", "XML"], other),
+            ("What was agreed last time?", ["search", "milestones", "--history"], session),
+            ("Which retired route?", ["search", "westbound", "--history"], gone),
+            ("Do I still use CSV?", ["search", "CSV"], None),
+            ("Is that route current?", ["search", "westbound"], None),
+            ("What is my home address?", ["search", "address"], None),
+            ("What did I eat?", ["search", "lunch"], None),
+            ("Does Atlas use XML?", ["search", "XML", "--subject", "projects/atlas"], None),
+            ("What is Alex's phone number?", ["search", "telephone"], None),
+            ("Which university?", ["search", "university"], None)
+        ]
+        self.assertEqual(len(cases), 20)
+        for question, command, expected in cases:
+            with self.subTest(question=question):
+                output = self.call(*command, code=0 if expected else 1)
+                if expected:
+                    self.assertIn(expected, output)
+                    self.assertIn("id: " + expected, self.call("show", expected))
+                else:
+                    self.assertIn("No matching memory", output)

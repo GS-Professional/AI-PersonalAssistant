@@ -153,7 +153,7 @@ def locked(root, write, wait):
 
 
 def commit(root, changes, message):
-    pending = {k: v for k, v in changes.items() if read(root, k, None if file_at(root, k).exists() else "") != v}
+    pending = {k: v for k, v in changes.items() if read(root, k, "") != v}
     if not pending:
         raise Empty("No changes")
     for name, content in pending.items():
@@ -185,10 +185,14 @@ def validate(b, name):
     clean(b["text"], True, 2000)
     clean(b["title"], maximum=120)
     require(len(b["text"].split()) < 60, "Keep a block under 60 words")
+    if name.removeprefix("archive/").startswith("sessions/"):
+        require(b["kind"] == "episode" and dt.date.fromisoformat(b["about"]).isoformat() == b["about"],
+                "Sessions must be dated episodes")
     for key in EXTRA:
         if key in b:
             clean(b[key])
     require(b["source"] != "document" or b.get("source_ref"), "Document requires source_ref")
+    require(size(encode(b)) <= 850, f"{name} exceeds single-block history budget")
     require(not SECRET.search(encode(b)), f"{name} possible credential")
 
 
@@ -248,6 +252,11 @@ def view(b):
             f"[{b['id']} {b['status']} {b['source']} {b['updated']}{warning}]\n")
 
 
+def short_title(text):
+    words = text.split()
+    return " ".join(words[:min(7, max(1, len(words) - 1))])[:80] + "…"
+
+
 def visible(rows):
     return "".join(view(b) for b in rows if active(b))
 
@@ -264,13 +273,19 @@ class Memory:
         self.context = context
         self.titles, self.rows, self.by_id, self.touched = {}, {}, {}, set()
         self.inbox = read(root, "inbox.md")
-        require(self.inbox.startswith("# Inbox\n") and not SECRET.search(self.inbox), "Invalid inbox")
+        require(self.inbox.startswith("# Inbox\n") and self.inbox.endswith("\n")
+                and not SECRET.search(self.inbox), "Invalid inbox")
+        self.notes()
         for name in available(root):
             self.titles[name], self.rows[name] = parse(name, read(root, name))
             for b in self.rows[name]:
                 require(b["id"] not in self.by_id, "Duplicate id " + b["id"])
                 self.by_id[b["id"]] = (name, b)
         require(soul(context) in self.rows, "Unknown context")
+        known = set(self.rows) | {"inbox.md", "INDEX.md", "SYSTEM.md"}
+        for path in root.rglob("*.md"):
+            if ".git" not in path.relative_to(root).parts:
+                require(path.relative_to(root).as_posix() in known, "Unrecognized Markdown file")
 
     def get(self, key, editable=False):
         require(key in self.by_id, "Unknown block id")
@@ -291,6 +306,7 @@ class Memory:
 
     def add(self, data, old=None, log=False):
         kind = data["kind"]
+        require(kind in KINDS, "Invalid kind")
         about = slug(data["about"])
         group = data.get("group") or {
             "identity": "core", "preference": "core" if about == "self" else "people",
@@ -311,7 +327,7 @@ class Memory:
         key = "m_" + "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(6))
         require(key not in self.by_id, "ID collision. Retry.")
         b = dict(id=key, kind=kind, about=about, text=text,
-                 title=data.get("title") or " ".join(text.split()[:8])[:80],
+                 title=data.get("title") or short_title(text),
                  confidence=data.get("confidence") or "medium", source=data["source"],
                  created=DATE, updated=DATE, last_read=DATE, status="active")
         if data.get("source_ref"):
@@ -333,7 +349,7 @@ class Memory:
         if op == "supersede":
             group = "core" if name.endswith("SOUL.md") else name.split("/")[0]
             return self.add({**data, "group": group, "kind": b["kind"], "about": b["about"],
-                             "title": data.get("title") or b["title"]}, old=b)
+                             "title": data.get("title")}, old=b)
         if op == "forget":
             self.archive(key, data["reason"])
         elif op == "confirm":
@@ -345,6 +361,8 @@ class Memory:
             patch = {k: data[k] for k in ("text", "title", "confidence", "source_ref") if data.get(k)}
             require(any(v != b.get(k) for k, v in patch.items()), "No changed fields")
             require(not NOISE.search(patch.get("text", "")), "Skip transient assistant activity")
+            if "text" in patch and "title" not in patch:
+                patch["title"] = short_title(patch["text"])
             b.update(patch, updated=DATE)
         else:
             raise Refusal("Unsupported change")
@@ -372,6 +390,7 @@ class Memory:
                 chain = set()
                 current = b
                 while current.get("supersedes"):
+                    require(current["supersedes"] in self.by_id, "Orphaned history link " + b["id"])
                     require(current["id"] not in chain, "History cycle")
                     chain.add(current["id"])
                     current = self.by_id[current["supersedes"]][1]
@@ -387,11 +406,17 @@ class Memory:
 
     def maintenance(self):
         actions = {}
+        touches = {}
+        for name, b in self.by_id.values():
+            if b["kind"] == "episode" and b.get("source_ref"):
+                ref = b["source_ref"]
+                touches[ref] = max(touches.get(ref, ""), b["created"])
         for name, rows in self.rows.items():
             if name.startswith("archive/") or not rows:
                 continue
             current = [b for b in rows if active(b)]
-            if name.startswith("projects/") and current and min(age(b["updated"]) for b in current) > 90:
+            if (name.startswith("projects/") and current
+                    and age(max([touches.get(name, "")] + [b["updated"] for b in current])) > 90):
                 for b in current:
                     actions[b["id"]] = "inactive project"
             for b in rows:
@@ -414,12 +439,13 @@ class Memory:
 
     def index(self, full=False):
         notes = len(self.notes())
+        unresolved = sum(" — ? " in note for note in self.notes())
         ordered = sorted((n for n in self.rows if n.startswith("sessions/") and self.rows[n]), reverse=True)
         recent = [b for n in ordered for b in reversed(self.rows[n]) if active(b)]
         latest = recent[0] if recent else None
-        last = (latest["about"] + " " + latest["id"] + " " + latest["title"][:28]) if latest else "none"
+        last = (latest["about"] + " " + latest["id"] + " " + latest["title"][:24]) if latest else "none"
         lines = ["# INDEX", "Last: " + last, "## Needs attention",
-                 f"Inbox {notes} | review {len(self.maintenance())} | oversized {len(self.oversized())}"]
+                 f"Inbox {notes} ({unresolved} open) | review {len(self.maintenance())} | oversized {len(self.oversized())}"]
         entries = []
         for name in sorted(self.rows):
             if name.startswith(("archive/", "sessions/", "contexts/")) or name == "SOUL.md":
@@ -515,7 +541,7 @@ def search(root, args):
         if not file_at(root, name).exists():
             continue
         for b in parse(name, read(root, name))[1]:
-            if not args.history and (not active(b) or b["kind"] == "episode"):
+            if not args.history and (b["status"] != "active" or b["kind"] == "episode"):
                 continue
             if b["source"] == "ai-suggested" and not args.proposals:
                 continue
@@ -578,7 +604,9 @@ def consolidate(mem, args):
     else:
         raw = sys.stdin.read() if args.plan == "-" else Path(args.plan).read_text(encoding="utf-8")
         data = json.loads(raw)
-    options(data, ("revision", "actions", "summary"), ("revision", "actions", "summary", "read", "project"))
+    options(data, ("revision", "actions", "summary"), ("revision", "actions", "summary", "read", "project", "context"))
+    if args.plan:
+        require(data.get("context", "default") == args.context, "Plan context mismatch")
     require(data["revision"] == rev, "Stale plan. Reload inbox and review changes.")
     require(isinstance(data["actions"], list) and isinstance(data.get("read", []), list), "Invalid batch")
     handled = set()
@@ -593,6 +621,8 @@ def consolidate(mem, args):
             prefix, note = notes[i-1].split(" — ", 1)
             notes[i-1] = prefix + " — ? " + note.removeprefix("? ")
             continue
+        if op == "drop":
+            print("Drop inbox line", i)
         if op != "drop":
             require(op in ("add", "update", "supersede"), "Unsupported consolidation action")
             key = mem.act(op, action)
@@ -633,6 +663,7 @@ def manual_commit(mem, message):
     root = mem.root
     mem.check()
     require(not mem.oversized(), "Over-budget subject")
+    clean(message, maximum=100)
     require(not git(root, "diff", "--cached", "--name-only"), "Review staged changes first")
     edited = git(root, "diff", "--name-only").splitlines()
     unknown = git(root, "ls-files", "--others", "--exclude-standard").splitlines()
