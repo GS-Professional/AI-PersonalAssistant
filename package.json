@@ -1,0 +1,13 @@
+{
+  "name": "ai-personal-assistant",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Project-scoped Markdown memory for AI assistants",
+  "type": "commonjs",
+  "main": "src/memory.js",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test",
+    "memory": "node bin/memory.js"
+  }
+}
