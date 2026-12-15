@@ -1,0 +1,15 @@
+# Dependencies and local checks
+node_modules/
+coverage/
+*.log
+.DS_Store
+.env
+.env.*
+
+# A vault belongs outside the source checkout. These are fallback exclusions.
+.vault/
+vault/
+memory-data/
+.memory-v1
+**/.memory-lock/
+**/.memory-tmp-*
