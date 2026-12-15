@@ -1,0 +1,774 @@
+#!/usr/bin/env python3
+"""Portable, single-user Markdown memory. Python 3.10+, POSIX and Git."""
+import argparse
+import contextlib
+import datetime as dt
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import string
+import subprocess
+import sys
+import tempfile
+import time
+
+TODAY = dt.date.today()
+DATE = TODAY.isoformat()
+KINDS = ("identity", "preference", "fact", "decision", "procedure", "episode")
+SOURCES = ("user", "ai-suggested", "document")
+LEVELS = ("high", "medium", "low")
+GROUPS = ("people", "projects", "knowledge", "workflows", "sessions")
+REQUIRED = "id kind about source confidence created updated last_read status".split()
+EXTRA = "supersedes superseded_by source_ref reason".split()
+ID = r"m_[a-z0-9]{6}"
+SECRET = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:\bsk-|gh[pousr]_|github_pat_)[\w-]{12,}"
+    r"|AKIA[A-Z0-9]{16}|(?:password|passwd|api[_ -]?key|token|secret|account(?: number)?)\s*[:=]\s*\S+"
+    r"|bearer\s+\S{8,}|https?://[^/\s]+@|(?<!\d)(?:\d[ -]?){12,19}(?!\d)", re.I)
+NOISE = re.compile(
+    r"\b(?:rate limit(?:ed)?|token count|tool returned an error|model is |user (?:asked about|is looking at)"
+    r"|assistant (?:said|suggested)|HTTP (?:402|429))\b", re.I)
+BLOCK = re.compile(r"## ([^\n]+)\n\n(.+?)\n\n<!-- id: (" + ID + r")\n([^<>]+?)\n-->(?=\n|\Z)", re.S)
+
+
+class Refusal(Exception):
+    pass
+
+
+class Empty(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise Refusal(message)
+
+
+def slug(value):
+    require(isinstance(value, str) and len(value) <= 64 and
+            re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", value), "Invalid subject or context slug")
+    return value
+
+
+def clean(value, multiline=False, maximum=500):
+    require(isinstance(value, str) and value.strip() and len(value) <= maximum, "Invalid text length")
+    require(not re.search(r"[\x00-\x09\x0b-\x1f\x7f]", value), "Control character in text")
+    require(multiline or "\n" not in value, "Expected a single line")
+    require(not re.search(r"(?m)^#|<!--|-->", value), "Reserved Markdown delimiter in text")
+    require(not SECRET.search(value), "Possible credential or account number")
+    return value.strip()
+
+
+def size(text):
+    # Conservative bound for byte-based tokenizers. Never split a block.
+    return len(text.encode("utf-8"))
+
+
+def norm(text):
+    return " ".join(text.casefold().split())
+
+
+def soul(context):
+    return "SOUL.md" if context == "default" else f"contexts/{slug(context)}/SOUL.md"
+
+
+def owner(path):
+    name = path.removeprefix("archive/")
+    return "self" if name.endswith("SOUL.md") else Path(name).stem
+
+
+def subject(value):
+    parts = value.split("/")
+    require(len(parts) == 2 and parts[0] in GROUPS, "Use category/subject")
+    return f"{parts[0]}/{slug(parts[1])}.md"
+
+
+def git(root, *args):
+    command = ["git", "-C", str(root), "-c", "user.name=Memory",
+               "-c", "user.email=memory@localhost", "-c", "commit.gpgSign=false",
+               "-c", "core.hooksPath=/dev/null", *args]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    require(result.returncode == 0, "Git failed during " + args[0] + ". Inspect the private worktree.")
+    return result.stdout.strip()
+
+
+def file_at(root, name):
+    rel = Path(name)
+    require(not rel.is_absolute() and ".." not in rel.parts, "Unsafe path")
+    path = root
+    for segment in rel.parts:
+        path = path / segment
+        require(not path.is_symlink(), "Linked paths are not supported")
+    if path.exists():
+        require(path.is_file() and path.stat().st_nlink == 1, "Expected a regular file")
+    return path
+
+
+def read(root, name, fallback=None):
+    p = file_at(root, name)
+    if fallback is not None and not p.exists():
+        return fallback
+    require(p.exists(), f"Missing {name}")
+    return p.read_text(encoding="utf-8")
+
+
+def replace(root, name, data):
+    p = file_at(root, name)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=p.parent, mode="w", encoding="utf-8", delete=False) as f:
+        temp = Path(f.name)
+        try:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(temp, p)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def head(root):
+    return git(root, "rev-parse", "HEAD")
+
+
+@contextlib.contextmanager
+def locked(root, write, wait):
+    require((root / ".git").is_dir() and not (root / ".git").is_symlink()
+            and read(root, ".mem-v1") == "memory-v1\n", "Expected a dedicated memory folder")
+    require(0 <= wait <= 120, "Invalid lock timeout")
+    with file_at(root, ".git/mem.lock").open("a") as f:
+        deadline = time.monotonic() + wait
+        mode = fcntl.LOCK_EX if write else fcntl.LOCK_SH
+        while True:
+            try:
+                fcntl.flock(f, mode | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                require(time.monotonic() < deadline, "Another agent is using memory. Retry later.")
+                time.sleep(0.05)
+        yield
+
+
+def commit(root, changes, message):
+    pending = {k: v for k, v in changes.items() if read(root, k, None if file_at(root, k).exists() else "") != v}
+    if not pending:
+        raise Empty("No changes")
+    for name, content in pending.items():
+        replace(root, name, content)
+    git(root, "add", "--", *pending)
+    git(root, "commit", "-qm", "mem: " + message, "--", *pending)
+    print("Committed", head(root)[:12], message)
+
+
+def encode(b):
+    lines = [f"{key}: {b[key]}" for key in REQUIRED + EXTRA if key in b]
+    return "## " + b["title"] + "\n\n" + b["text"] + "\n\n<!-- " + "\n".join(lines) + "\n-->\n"
+
+
+def validate(b, name):
+    require(all(b.get(k) for k in REQUIRED), f"{name} missing metadata")
+    require(set(b) <= set(REQUIRED + EXTRA + ["title", "text"]), f"{name} unknown field")
+    require(re.fullmatch(ID, b["id"]) and b["kind"] in KINDS and b["source"] in SOURCES
+            and b["confidence"] in LEVELS and b["status"] in ("active", "superseded", "stale", "archived"),
+            f"{name} invalid metadata")
+    require(slug(b["about"]) == owner(name), f"{name} subject mismatch")
+    require((b["status"] == "archived") == name.startswith("archive/"), f"{name} archive mismatch")
+    require(b["status"] != "superseded" or b.get("superseded_by"), f"{name} missing successor")
+    require(not b.get("superseded_by") or b["status"] in ("superseded", "archived"),
+            f"{name} inconsistent successor")
+    for key in ("created", "updated", "last_read"):
+        require(dt.date.fromisoformat(b[key]).isoformat() == b[key] and b[key] >= b["created"],
+                f"{name} invalid {key}")
+    clean(b["text"], True, 2000)
+    clean(b["title"], maximum=120)
+    require(len(b["text"].split()) < 60, "Keep a block under 60 words")
+    for key in EXTRA:
+        if key in b:
+            clean(b[key])
+    require(b["source"] != "document" or b.get("source_ref"), "Document requires source_ref")
+    require(not SECRET.search(encode(b)), f"{name} possible credential")
+
+
+def parse(name, content):
+    title, _, rest = content.partition("\n")
+    require(title.startswith("# ") and title[2:].strip(), f"{name} missing title")
+    blocks = []
+    position = 0
+    for match in BLOCK.finditer(rest):
+        require(not rest[position:match.start()].strip(), f"{name} unparsed text before block")
+        heading, text, key, metadata = match.groups()
+        b = {"title": heading, "text": text, "id": key}
+        for line in metadata.splitlines():
+            field, sep, value = line.partition(": ")
+            require(sep and field not in b, f"{name} invalid or repeated field")
+            b[field] = value
+        validate(b, name)
+        blocks.append(b)
+        position = match.end()
+    require(not rest[position:].strip(), f"{name} malformed block or stray text")
+    return title, blocks
+
+
+def available(root, history=True, context=None):
+    if context is None:
+        yield "SOUL.md"
+        for p in sorted(root.glob("contexts/*/SOUL.md")):
+            require(p.parent.name != "default", "Reserved context")
+            yield soul(p.parent.name)
+    else:
+        yield soul(context)
+    for group in GROUPS:
+        if group == "sessions" and not history:
+            continue
+        for p in sorted((root / group).glob("*.md")):
+            yield subject(group + "/" + p.stem)
+    if history:
+        for p in sorted((root / "archive").rglob("*.md")):
+            name = p.relative_to(root).as_posix()
+            target = name.removeprefix("archive/")
+            if target.endswith("SOUL.md"):
+                if context is not None and target != soul(context):
+                    continue
+                require(target == "SOUL.md" or target == soul(p.parent.name), "Invalid archived context")
+            else:
+                require(target == subject(target[:-3]), "Invalid archive path")
+            yield name
+
+
+def active(b):
+    return b["status"] == "active" and b["source"] != "ai-suggested"
+
+
+def view(b):
+    warning = " UNCERTAIN" if b["confidence"] == "low" else ""
+    return (f"## {b['title']}\n{b['text']}\n"
+            f"[{b['id']} {b['status']} {b['source']} {b['updated']}{warning}]\n")
+
+
+def visible(rows):
+    return "".join(view(b) for b in rows if active(b))
+
+
+def age(iso):
+    return (TODAY - dt.date.fromisoformat(iso)).days
+
+
+class Memory:
+    """One in-memory change set. No file is modified until validation completes."""
+
+    def __init__(self, root, context):
+        self.root = root
+        self.context = context
+        self.titles, self.rows, self.by_id, self.touched = {}, {}, {}, set()
+        self.inbox = read(root, "inbox.md")
+        require(self.inbox.startswith("# Inbox\n") and not SECRET.search(self.inbox), "Invalid inbox")
+        for name in available(root):
+            self.titles[name], self.rows[name] = parse(name, read(root, name))
+            for b in self.rows[name]:
+                require(b["id"] not in self.by_id, "Duplicate id " + b["id"])
+                self.by_id[b["id"]] = (name, b)
+        require(soul(context) in self.rows, "Unknown context")
+
+    def get(self, key, editable=False):
+        require(key in self.by_id, "Unknown block id")
+        name, b = self.by_id[key]
+        if name.endswith("SOUL.md"):
+            require(name.removeprefix("archive/") == soul(self.context), "Select the correct context")
+        if editable:
+            require(b["status"] == "active", "Inactive block")
+            require(not name.startswith("sessions/"), "Sessions are append-only")
+        return name, b
+
+    def append(self, name, b):
+        validate(b, name)
+        self.titles.setdefault(name, "# " + Path(name).stem)
+        self.rows.setdefault(name, []).append(b)
+        self.by_id[b["id"]] = (name, b)
+        self.touched.add(name)
+
+    def add(self, data, old=None, log=False):
+        kind = data["kind"]
+        about = slug(data["about"])
+        group = data.get("group") or {
+            "identity": "core", "preference": "core" if about == "self" else "people",
+            "fact": "knowledge", "decision": "projects", "procedure": "workflows",
+            "episode": "sessions"
+        }[kind]
+        require(group in (*GROUPS, "core"), "Invalid group")
+        if group == "core":
+            require(about == "self" and kind in ("identity", "preference"), "Core needs self identity or preference")
+            name = soul(self.context)
+        else:
+            name = subject(group + "/" + about)
+        require((group == "sessions") == (kind == "episode"), "Episodes belong in sessions")
+        if group == "sessions":
+            require(log and about == DATE, "Use consolidate for session entries")
+        text = clean(data["text"], True, 2000)
+        require(not NOISE.search(text), "Skip transient assistant activity")
+        key = "m_" + "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(6))
+        require(key not in self.by_id, "ID collision. Retry.")
+        b = dict(id=key, kind=kind, about=about, text=text,
+                 title=data.get("title") or " ".join(text.split()[:8])[:80],
+                 confidence=data.get("confidence") or "medium", source=data["source"],
+                 created=DATE, updated=DATE, last_read=DATE, status="active")
+        if data.get("source_ref"):
+            b["source_ref"] = data["source_ref"]
+        if old:
+            require(b["source"] != "ai-suggested" and active(old), "A proposal cannot replace a fact")
+            require(norm(old["text"]) != norm(text), "Identical replacement")
+            b["supersedes"] = old["id"]
+            old.update(status="superseded", superseded_by=key, updated=DATE)
+        self.append(name, b)
+        return key
+
+    def act(self, op, data):
+        if op == "add":
+            return self.add(data)
+        key = data["id"]
+        name, b = self.get(key, editable=True)
+        self.touched.add(name)
+        if op == "supersede":
+            group = "core" if name.endswith("SOUL.md") else name.split("/")[0]
+            return self.add({**data, "group": group, "kind": b["kind"], "about": b["about"],
+                             "title": data.get("title") or b["title"]}, old=b)
+        if op == "forget":
+            self.archive(key, data["reason"])
+        elif op == "confirm":
+            require(b["source"] == "ai-suggested", "Only proposals need confirmation")
+            b.update(source="user", updated=DATE)
+        elif op == "update":
+            require(b["kind"] != "decision" or not data.get("text") or data["text"] == b["text"],
+                    "Change a decision with supersede")
+            patch = {k: data[k] for k in ("text", "title", "confidence", "source_ref") if data.get(k)}
+            require(any(v != b.get(k) for k, v in patch.items()), "No changed fields")
+            require(not NOISE.search(patch.get("text", "")), "Skip transient assistant activity")
+            b.update(patch, updated=DATE)
+        else:
+            raise Refusal("Unsupported change")
+        return key
+
+    def archive(self, key, reason):
+        name, b = self.by_id[key]
+        require(not name.startswith("archive/"), "Already archived")
+        self.rows[name].remove(b)
+        self.touched.add(name)
+        b.update(status="archived", reason=clean(reason), updated=DATE)
+        self.append("archive/" + name, b)
+
+    def check(self):
+        for name, rows in self.rows.items():
+            seen = {}
+            for b in rows:
+                validate(b, name)
+                for edge, back in (("supersedes", "superseded_by"), ("superseded_by", "supersedes")):
+                    if edge in b:
+                        target = self.by_id.get(b[edge])
+                        require(target and target[1].get(back) == b["id"]
+                                and target[0].removeprefix("archive/") == name.removeprefix("archive/"),
+                                "Broken history link " + b["id"])
+                chain = set()
+                current = b
+                while current.get("supersedes"):
+                    require(current["id"] not in chain, "History cycle")
+                    chain.add(current["id"])
+                    current = self.by_id[current["supersedes"]][1]
+                if b["status"] != "active" or name.startswith("sessions/"):
+                    continue
+                for field in ("text", "title"):
+                    value = (field, norm(b[field]))
+                    if value in seen:
+                        raise Refusal(f"Duplicate {field} in {name}. Review {seen[value]} and {b['id']}")
+                    seen[value] = b["id"]
+            if name.endswith("SOUL.md") and not name.startswith("archive/"):
+                require(size(visible(rows)) <= 400, f"{name} exceeds core budget")
+
+    def maintenance(self):
+        actions = {}
+        for name, rows in self.rows.items():
+            if name.startswith("archive/") or not rows:
+                continue
+            current = [b for b in rows if active(b)]
+            if name.startswith("projects/") and current and min(age(b["updated"]) for b in current) > 90:
+                for b in current:
+                    actions[b["id"]] = "inactive project"
+            for b in rows:
+                if active(b) and b["kind"] in ("fact", "episode") and age(b["last_read"]) > 180:
+                    actions.setdefault(b["id"], "stale")
+                if "superseded_by" in b or "supersedes" not in b:
+                    continue
+                chain = [b]
+                while "supersedes" in chain[-1]:
+                    chain.append(self.by_id[chain[-1]["supersedes"]][1])
+                if len(chain) > 4:
+                    for item in chain[2:]:
+                        if item["status"] == "superseded":
+                            actions[item["id"]] = "older generation"
+        return actions
+
+    def oversized(self):
+        return [name for name, rows in self.rows.items() if not name.startswith(("archive/", "sessions/"))
+                and size(visible(rows)) > 2000]
+
+    def index(self, full=False):
+        notes = len(self.notes())
+        ordered = sorted((n for n in self.rows if n.startswith("sessions/") and self.rows[n]), reverse=True)
+        recent = [b for n in ordered for b in reversed(self.rows[n]) if active(b)]
+        latest = recent[0] if recent else None
+        last = (latest["about"] + " " + latest["id"] + " " + latest["title"][:28]) if latest else "none"
+        lines = ["# INDEX", "Last: " + last, "## Needs attention",
+                 f"Inbox {notes} | review {len(self.maintenance())} | oversized {len(self.oversized())}"]
+        entries = []
+        for name in sorted(self.rows):
+            if name.startswith(("archive/", "sessions/", "contexts/")) or name == "SOUL.md":
+                continue
+            rows = [b for b in self.rows[name] if active(b)]
+            if rows:
+                entries.append((max(b["updated"] for b in rows),
+                                f"{name} {len(rows)} {size(visible(rows))} {max(b['updated'] for b in rows)}"))
+        lines.append("## File / blocks / bytes / updated")
+        for i, (_, line) in enumerate(sorted(entries, reverse=True)):
+            if not full and size("\n".join(lines + [line]) + "\n") > 365:
+                lines.append(f"+{len(entries)-i} more: mem index --full")
+                break
+            lines.append(line)
+        result = "\n".join(lines) + "\n"
+        require(full or size(result) <= 400, "Index exceeds core budget")
+        return result
+
+    def notes(self):
+        lines = self.inbox.splitlines()[1:]
+        require(all(not line or (line.startswith("- ") and " — " in line) for line in lines),
+                "Malformed capture. Inspect inbox.md")
+        return [line for line in lines if line]
+
+    def changes(self):
+        self.check()
+        result = {"INDEX.md": self.index(), "inbox.md": self.inbox}
+        for name in self.touched:
+            doc = self.titles[name] + "\n\n" + "\n".join(encode(b) for b in self.rows[name])
+            require(parse(name, doc)[1] == self.rows[name], "Round-trip validation failed")
+            result[name] = doc
+        return result
+
+
+def init(target):
+    root = Path(target).resolve()
+    require(not root.exists(), "Use a new folder outside the source checkout")
+    require(not any((p / ".git").exists() for p in root.parents), "Refusing nested vault")
+    script = Path(__file__).resolve()
+    policy = read(script.parent, "SYSTEM.md")
+    root.mkdir(mode=0o700)
+    git(root, "init", "-q")
+    for name in (*GROUPS, "archive"):
+        (root / name).mkdir()
+    for name, content in {".mem-v1": "memory-v1\n", "SYSTEM.md": policy, "SOUL.md": "# SOUL\n\n",
+                          "contexts/work/SOUL.md": "# Work\n\n", "contexts/personal/SOUL.md": "# Personal\n\n",
+                          "inbox.md": "# Inbox\n\n"}.items():
+        replace(root, name, content)
+    shutil.copyfile(script, root / "mem")
+    (root / "mem").chmod(0o700)
+    replace(root, "INDEX.md", Memory(root, "default").index())
+    git(root, "add", "--", ".")
+    git(root, "commit", "-qm", "mem: initialize empty memory")
+    print("Created local memory folder. No remote configured.")
+
+
+def bounded(chunks, limit):
+    remaining, omitted = limit, 0
+    for text in chunks:
+        if size(text) <= remaining:
+            sys.stdout.write(text)
+            remaining -= size(text)
+        else:
+            omitted += 1
+    if omitted:
+        print(f"{omitted} sections omitted. Narrow the search.", file=sys.stderr)
+
+
+def load(root, args):
+    name = soul(args.context)
+    core = visible(parse(name, read(root, name))[1])
+    index = read(root, "INDEX.md")
+    require(size(core) <= 400 and size(index) <= 400, "Core exceeds budget. Run lint.")
+    sys.stdout.write(core + index)
+    if args.subject:
+        path = subject(args.subject)
+        require(not path.startswith("sessions/"), "Use history search for sessions")
+        rows = parse(path, read(root, path))[1]
+        rows = sorted((b for b in rows if active(b)), key=lambda b: b["updated"], reverse=True)
+        bounded((view(b) for b in rows), 2000)
+
+
+def search(root, args):
+    terms = set(re.findall(r"\w+", args.query.casefold()))
+    require(terms, "Use a nonempty query")
+    names = available(root, args.history, args.context)
+    if args.subject:
+        name = subject(args.subject)
+        require(args.history or not name.startswith("sessions/"), "Use --history for sessions")
+        names = [name] + (["archive/" + name] if args.history else [])
+    hits = []
+    for name in names:
+        if not file_at(root, name).exists():
+            continue
+        for b in parse(name, read(root, name))[1]:
+            if not args.history and (not active(b) or b["kind"] == "episode"):
+                continue
+            if b["source"] == "ai-suggested" and not args.proposals:
+                continue
+            words = set(re.findall(r"\w+", (b["about"] + " " + b["title"]).casefold()))
+            body = set(re.findall(r"\w+", b["text"].casefold()))
+            score = 3 * len(terms & words) + len(terms & body)
+            if score:
+                warning = " UNCERTAIN" if b["confidence"] == "low" else ""
+                line = f"{b['id']} {name} {b['status']} {b['source']} {b['updated']}{warning} | {b['title']}\n"
+                hits.append((score, b["updated"], line))
+    if not hits:
+        raise Empty("No matching memory")
+    bounded((h[2] for h in sorted(hits, reverse=True)), 1000)
+
+
+def show(root, args):
+    require(re.fullmatch(ID, args.id), "Invalid id")
+    for name in available(root, True, args.context):
+        raw = read(root, name)
+        if "<!-- id: " + args.id + "\n" not in raw:
+            continue
+        rows = parse(name, raw)[1]
+        for i, b in enumerate(rows):
+            if b["id"] == args.id:
+                neighbours = [row["id"] for j, row in enumerate(rows) if abs(i-j) == 1]
+                warning = " UNCERTAIN" if b["confidence"] == "low" else ""
+                text = name + warning + " | neighbours " + ", ".join(neighbours) + "\n" + encode(b)
+                require(size(text) <= 1000, "Block exceeds history budget. Inspect privately.")
+                print(text, end="")
+                return
+    raise Empty("Unknown block in selected context")
+
+
+def options(data, required, allowed):
+    require(isinstance(data, dict) and set(required) <= data.keys() <= set(allowed),
+            "Missing or unexpected plan fields")
+
+
+def consolidate(mem, args):
+    notes = mem.notes()
+    rev = head(mem.root)
+    if not args.plan:
+        print("Revision", rev)
+        for i, note in enumerate(notes, 1):
+            print(i, note)
+        log = f"sessions/{DATE}.md"
+        if log in mem.rows:
+            print("Latest session:", mem.rows[log][-1]["title"] if mem.rows[log] else "none")
+        if not sys.stdin.isatty():
+            print("Supply --plan FILE or --plan - for reviewed decisions.")
+            return None
+        actions = []
+        for i in range(1, len(notes) + 1):
+            value = input(f"Note {i}: JSON change, skip, ask or drop [skip] ").strip()
+            if value in ("", "skip"):
+                continue
+            item = {"op": value} if value in ("ask", "drop") else json.loads(value)
+            actions.append({**item, "line": i})
+        data = {"revision": rev, "actions": actions, "summary": input("Session summary: ")}
+    else:
+        raw = sys.stdin.read() if args.plan == "-" else Path(args.plan).read_text(encoding="utf-8")
+        data = json.loads(raw)
+    options(data, ("revision", "actions", "summary"), ("revision", "actions", "summary", "read", "project"))
+    require(data["revision"] == rev, "Stale plan. Reload inbox and review changes.")
+    require(isinstance(data["actions"], list) and isinstance(data.get("read", []), list), "Invalid batch")
+    handled = set()
+    changes = []
+    for action in data["actions"]:
+        options(action, ("line", "op"), ("line", "op", "id", "text", "title", "source", "source_ref",
+                                         "about", "kind", "group", "confidence"))
+        i, op = action["line"], action["op"]
+        require(type(i) is int and 1 <= i <= len(notes) and i not in handled, "Invalid or repeated inbox line")
+        handled.add(i)
+        if op == "ask":
+            prefix, note = notes[i-1].split(" — ", 1)
+            notes[i-1] = prefix + " — ? " + note.removeprefix("? ")
+            continue
+        if op != "drop":
+            require(op in ("add", "update", "supersede"), "Unsupported consolidation action")
+            key = mem.act(op, action)
+            name, b = mem.get(key)
+            changes.append((op, name, b))
+        notes[i-1] = ""
+    mem.inbox = "# Inbox\n\n" + "".join(n + "\n" for n in notes if n)
+    for key in data.get("read", []):
+        name, b = mem.get(key)
+        require(active(b) and not name.startswith("sessions/"), "Only active subject blocks can be marked read")
+        b["last_read"] = DATE
+        mem.touched.add(name)
+    summary = clean(data["summary"])
+    project = slug(data["project"]) if data.get("project") else None
+    count = len(mem.rows.get(f"sessions/{DATE}.md", [])) + 1
+    entry = {"kind": "episode", "about": DATE, "source": "document",
+             "source_ref": f"projects/{project}.md" if project else "session log",
+             "title": f"{count} " + summary[:64], "text": summary}
+    if project:
+        require(entry["source_ref"] in mem.rows, "Unknown project in log")
+    session = mem.add(entry, log=True)
+    mem.check()
+    require(not mem.oversized(), "Over-budget subject. Split or archive first.")
+    for op, name, b in changes:
+        print(op, name, b["title"], "|", b["source"], b["confidence"], "|", b["text"])
+    print("Session:", summary, "| inbox remaining:", len(mem.notes()))
+    if args.plan:
+        apply = args.apply
+    else:
+        apply = input("Commit this batch? [y/N] ").strip().lower() == "y"
+    if not apply:
+        print("Preview only. No files changed.")
+        return None
+    return session
+
+
+def manual_commit(mem, message):
+    root = mem.root
+    mem.check()
+    require(not mem.oversized(), "Over-budget subject")
+    require(not git(root, "diff", "--cached", "--name-only"), "Review staged changes first")
+    edited = git(root, "diff", "--name-only").splitlines()
+    unknown = git(root, "ls-files", "--others", "--exclude-standard").splitlines()
+    allowed = set(mem.rows) | {"inbox.md", "INDEX.md"}
+    names = edited + unknown
+    require(all(n in allowed and file_at(root, n).exists() for n in names), "Unexpected or deleted file")
+    new_index = mem.index()
+    if read(root, "INDEX.md", "") != new_index:
+        replace(root, "INDEX.md", new_index)
+        if "INDEX.md" not in names:
+            names.append("INDEX.md")
+    if not names:
+        raise Empty("No edits to commit")
+    git(root, "add", "--", *names)
+    git(root, "commit", "-qm", "mem: " + clean(message, maximum=100), "--", *names)
+    print("Committed", head(root)[:12])
+
+
+def parser():
+    cli = argparse.ArgumentParser(prog="mem")
+    cli.add_argument("--root", type=Path, default=Path(__file__).resolve().parent)
+    cli.add_argument("--context", default="default", help="default, work or personal")
+    cli.add_argument("--wait", type=float, default=10, help="seconds to wait for the vault lock")
+    cli.add_argument("--expect", help="reject a stale HEAD")
+    commands = cli.add_subparsers(dest="op", required=True)
+    commands.add_parser("init").add_argument("target")
+    commands.add_parser("load").add_argument("--subject")
+    commands.add_parser("head")
+    commands.add_parser("index").add_argument("--full", action="store_true")
+    commands.add_parser("lint")
+    commands.add_parser("capture").add_argument("text")
+    commands.add_parser("git").add_argument("message")
+    commands.add_parser("maintain").add_argument("--apply", action="store_true")
+    batch = commands.add_parser("consolidate")
+    batch.add_argument("--plan")
+    batch.add_argument("--apply", action="store_true")
+    find = commands.add_parser("search")
+    find.add_argument("query")
+    find.add_argument("--history", action="store_true")
+    find.add_argument("--proposals", action="store_true")
+    find.add_argument("--subject")
+    for op in ("show", "forget", "add", "supersede", "update", "confirm"):
+        cmd = commands.add_parser(op)
+        if op != "add":
+            cmd.add_argument("id")
+        if op == "forget":
+            cmd.add_argument("--reason", required=True)
+        if op == "add":
+            cmd.add_argument("--group", choices=("core", *GROUPS))
+            cmd.add_argument("--kind", choices=KINDS, required=True)
+            cmd.add_argument("--about", required=True)
+        if op in ("add", "supersede", "update"):
+            cmd.add_argument("--text", required=op != "update")
+            cmd.add_argument("--title")
+            cmd.add_argument("--confidence", choices=LEVELS)
+            cmd.add_argument("--source-ref")
+            if op != "update":
+                cmd.add_argument("--source", choices=SOURCES, required=True)
+    return cli
+
+
+def dispatch(root, a):
+    op = a.op
+    if a.expect:
+        require(a.expect == head(root), "Stale revision. Reload memory.")
+    require(file_at(root, soul(a.context)).exists(), "Unknown context")
+    if op == "head":
+        return print(head(root))
+    if op == "load":
+        return load(root, a)
+    if op == "search":
+        return search(root, a)
+    if op == "show":
+        return show(root, a)
+    mem = Memory(root, a.context)
+    mem.check()
+    if op == "lint":
+        errors = [f"{name} over budget" for name in mem.oversized()]
+        if mem.index() != read(root, "INDEX.md", ""):
+            errors.append("Stale index")
+        require(not errors, ", ".join(errors))
+        print("OK", len(mem.by_id), "blocks")
+        return
+    if op == "index" and a.full:
+        return print(mem.index(full=True), end="")
+    if op == "git":
+        return manual_commit(mem, a.message)
+    require(not git(root, "status", "--porcelain"), "Uncommitted changes. Review them before writing.")
+    message = op
+    if op == "capture":
+        note = clean(a.text)
+        require(not NOISE.search(note), "Skip transient assistant activity")
+        mem.inbox += f"- {dt.datetime.now():%Y-%m-%d %H:%M} — {note}\n"
+    elif op == "consolidate":
+        key = consolidate(mem, a)
+        if not key:
+            return
+        message += " " + key + " " + DATE
+    elif op == "maintain":
+        actions = mem.maintenance()
+        for key, reason in actions.items():
+            name, b = mem.by_id[key]
+            print(key, reason, name)
+            if a.apply:
+                if reason == "stale":
+                    b.update(status="stale", updated=DATE)
+                    mem.touched.add(name)
+                else:
+                    mem.archive(key, reason)
+        if not a.apply:
+            return
+    elif op != "index":
+        key = mem.act(op, vars(a))
+        message += " " + key + " " + mem.by_id[key][1]["about"]
+    commit(root, mem.changes(), message)
+
+
+def main():
+    os.umask(0o077)
+    a = parser().parse_args()
+    try:
+        if a.op == "init":
+            init(a.target)
+        else:
+            readonly = a.op in ("load", "show", "head", "search", "lint") or (a.op == "index" and a.full)
+            root = a.root.resolve()
+            with locked(root, not readonly, a.wait):
+                dispatch(root, a)
+        return 0
+    except Empty as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except (Refusal, OSError, ValueError, TypeError, KeyError, EOFError, subprocess.TimeoutExpired) as exc:
+        print(" ".join(str(exc).splitlines())[:240], file=sys.stderr)
+        return 3 if a.op == "lint" else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
