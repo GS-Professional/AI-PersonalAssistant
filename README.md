@@ -1,8 +1,8 @@
 # AI-PersonalAssistant
 
-Resume a project in a fresh conversation, check the reason behind a decision and track what remains open. **mem** stores portable Markdown records. **assistant.py** selects evidence, tracks tasks and prepares changes for review. Both run locally with Python and Git.
+Resume a project in a fresh conversation, check the reason behind a decision and track what remains open. **mem** stores portable Markdown records. **assistant.py** selects evidence, tracks tasks and prepares changes for review. **agent.py** connects these operations in a multi-turn session. All three run locally with Python and Git.
 
-[Conversation drafts](docs/conversation.md) · [Project assistant](docs/assistant.md) · [Agent instructions](SYSTEM.md) · [Command reference](docs/commands.md) · [Design decisions](docs/design.md) · [Synthetic tests](tests/test_memory.py)
+[Agent session](docs/session.md) · [Conversation drafts](docs/conversation.md) · [Project assistant](docs/assistant.md) · [Agent instructions](SYSTEM.md) · [Command reference](docs/commands.md) · [Design decisions](docs/design.md) · [Synthetic tests](tests/test_memory.py)
 
 ## What it remembers
 
@@ -17,7 +17,17 @@ Suppose Atlas used CSV because an offline reader needed it. The reader changes a
 
 ## One assistant session
 
-With a fictional, previously initialized folder, a host can ask for a project handoff or a focused answer.
+With a fictional, previously initialized folder, start a session in the work context.
+
+```sh
+python3 agent.py --root "$VAULT" --project atlas --context work
+```
+
+Ask “What is blocked and why did we choose CSV?” The local planner can look up tasks and decisions in a single turn. Use `/note` to stage a change, `/review` to inspect it and `/save` to request confirmation. A new conversation can pick up the approved changes with `continue`.
+
+[Walk through a temporary project](docs/session.md#try-a-fictional-handoff) · [See the session tests](tests/test_agent.py)
+
+For a host that manages its own conversation, individual commands remain available.
 
 ```sh
 python3 assistant.py --root "$VAULT" --project atlas --context work resume
@@ -69,6 +79,7 @@ python3 -m unittest discover -s tests -v
 | Memory engine | Files, IDs, contexts, explicit capture, reviewed consolidation, history, maintenance and regression checks | Implemented, experimental |
 | Project assistant | Rule-based routing, evidence-backed answers, project tasks, questions and reviewed checkpoints | Implemented, experimental |
 | Conversation drafts | Local classification, evidence references, optional host model labels and terminal approval | Implemented, experimental |
+| Agent session | Multi-step retrieval, cited answers, conflict resolution and reviewed saves | Implemented, experimental |
 | Provider integration | Live model adapters and evaluation on supported hosts | Planned |
 | Real evaluation | User-approved workloads, cross-agent handoff, missed memories and privacy review | Deferred |
 | Integrations | Private synchronization, optional MCP access and provider-specific adapters | Deferred |

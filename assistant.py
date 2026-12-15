@@ -81,7 +81,7 @@ def pending_questions(notes, project):
     return result
 
 
-def answer(root, project, context, question="", mode="auto"):
+def answer(root, project, context, question="", mode="auto", *, include_excerpts=False):
     """Return bounded extractive evidence for one project or one chosen SOUL."""
     path = engine.subject("projects/" + engine.slug(project))
     profile = engine.soul(context)
@@ -147,6 +147,11 @@ def answer(root, project, context, question="", mode="auto"):
         budget -= cost
         evidence.append({k: row[k] for k in ("id", "source", "source_ref", "confidence", "updated", "status",
                                              "supersedes", "superseded_by") if k in row})
+    if include_excerpts:
+        # Attach whole rendered blocks. Splitting answer text on newlines would
+        # misattribute evidence for user-edited multiline Markdown.
+        for item, line in zip(evidence, lines):
+            item["excerpt"] = line
     missing = "No matching evidence in the selected scope." if rows == [] else "Narrow the lookup."
     return {"status": "found" if lines else ("omitted" if rows else "not_stored"),
             "project": project, "context": context, "revision": revision, "mode": mode,
@@ -263,7 +268,7 @@ def build_plan(memory, project, payload):
                            "before": known.get(replace)})
         # These notes only exist in RAM. prepare_batch consumes reviewed rows and
         # preserves open questions and the original inbox in the same commit.
-        memory.inbox += f"- {engine.DATE} — {note}\n"
+        memory.inbox += f"- {memory.date} — {note}\n"
         actions.append({**action, "line": len(memory.notes())})
 
     read = payload.get("read", [])
@@ -289,7 +294,7 @@ def checkpoint(root, project, context, payload, *, approval=None):
         session, changes, _ = engine.prepare_batch(memory, batch)
         files = memory.changes()
         review = {"project": project, "context": context, "revision": batch["revision"],
-                  "date": engine.DATE, "summary": batch["summary"], "changes": report,
+                  "date": memory.date, "summary": batch["summary"], "changes": report,
                   "mark_read": batch["read"], "inbox_remaining": len(memory.notes())}
         raw = json.dumps([str(root), payload, review], sort_keys=True, allow_nan=False)
         digest = hashlib.sha256(raw.encode()).hexdigest()
@@ -301,7 +306,7 @@ def checkpoint(root, project, context, payload, *, approval=None):
                 "records": [b["id"] for _, _, b in changes], "inbox_remaining": len(memory.notes())}
 
 
-def draft(root, project, context, payload, *, classify=None, packet=False):
+def prepare_events(root, project, context, payload, *, classify=None, packet=False):
     """Interpret selected lines locally, or delegate labels to the caller's model."""
     project = engine.slug(project)
     root = Path(root).resolve()
@@ -333,6 +338,16 @@ def draft(root, project, context, payload, *, classify=None, packet=False):
     categories = ", ".join(dict.fromkeys(e["type"] for e in events))
     proposal = {"revision": revision, "project": project, "context": context,
                 "summary": f"Reviewed {project} changes ({categories}).", "events": events}
+    return {"status": "proposed", "proposal": proposal, "skipped": skipped}
+
+
+def draft(root, project, context, payload, *, classify=None, packet=False):
+    """Preview extracted events without any host-supplied edit targets."""
+    result = prepare_events(root, project, context, payload, classify=classify, packet=packet)
+    if result["status"] != "proposed":
+        return result
+    proposal, skipped = result["proposal"], result["skipped"]
+    revision = proposal["revision"]
     review = checkpoint(root, project, context, proposal)
     if all(change["action"] in ("unchanged", "already_pending", "skip") for change in review["changes"]):
         return {"status": "no_changes", "revision": revision, "skipped": skipped}

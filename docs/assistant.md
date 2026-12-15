@@ -2,6 +2,8 @@
 
 `assistant.py` is a local command-line interface for a trusted host. It selects records, quotes stored text with IDs, tracks tasks and prepares session updates. It uses the sibling `mem` engine for parsing, validation, locking and commits. No model, network connection or provider account is required.
 
+For multiple turns, the [agent session](session.md) keeps one revision, stages selected notes and coordinates a reviewed save. The commands below also work independently.
+
 ## Start a session
 
 A host reads [SYSTEM.md](../SYSTEM.md) first. It chooses the private folder, project and SOUL variant outside model-generated input. Use the trusted source checkout to run these commands. The examples use a fictional project called Atlas. The [memory command guide](commands.md) shows how an isolated test folder is created.

@@ -69,6 +69,10 @@ Maintenance is a review operation. It proposes marking facts and episodes stale 
 - Memory is plaintext. Restrict access to the entire directory, including Git history. Simple pattern checks cannot recognize every secret. Never provide sensitive values through arguments, plans or logs. An archive is recoverable and cannot satisfy a request for irreversible erasure.
 - A deployment with separate hosts would need a trusted writer service or coordinated handoff, authentication, consent and a recovery procedure. Those are later decisions.
 
+## Multi-turn execution
+
+The [session runtime](session.md) pins a revision, reads the selected SOUL and projects only the selected subject's row from the index into the opening response. A planner can request current project evidence or choose records for an answer. It cannot submit edits. The session separates note classification, review and the trusted approval callback. The memory engine retains responsibility for the final revision check and commit.
+
 ## What comes next
 
 1. Evaluate the [conversation adapter](conversation.md) with an authorized model host. Compare the same selected notes against local rules and measure missed claims, false memories and incorrect replacements. Keep side effects behind explicit permissions.

@@ -16,8 +16,6 @@ import sys
 import tempfile
 import time
 
-TODAY = dt.date.today()
-DATE = TODAY.isoformat()
 KINDS = ("identity", "preference", "fact", "decision", "procedure", "episode")
 SOURCES = ("user", "ai-suggested", "document")
 LEVELS = ("high", "medium", "low")
@@ -266,7 +264,7 @@ def visible(rows):
 
 
 def age(iso):
-    return (TODAY - dt.date.fromisoformat(iso)).days
+    return (dt.date.today() - dt.date.fromisoformat(iso)).days
 
 
 class Memory:
@@ -274,6 +272,8 @@ class Memory:
 
     def __init__(self, root, context):
         self.root = root
+        # Pin one date per change set, including sessions that cross midnight.
+        self.date = dt.date.today().isoformat()
         self.context = context
         self.titles, self.rows, self.by_id, self.touched = {}, {}, {}, set()
         self.inbox = read(root, "inbox.md")
@@ -325,7 +325,7 @@ class Memory:
             name = subject(group + "/" + about)
         require((group == "sessions") == (kind == "episode"), "Episodes belong in sessions")
         if group == "sessions":
-            require(log and about == DATE, "Use consolidate for session entries")
+            require(log and about == self.date, "Use consolidate for session entries")
         text = clean(data["text"], True, 2000)
         require(not NOISE.search(text), "Skip transient assistant activity")
         key = "m_" + "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(6))
@@ -333,14 +333,14 @@ class Memory:
         b = dict(id=key, kind=kind, about=about, text=text,
                  title=data.get("title") or short_title(text),
                  confidence=data.get("confidence") or "medium", source=data["source"],
-                 created=DATE, updated=DATE, last_read=DATE, status="active")
+                 created=self.date, updated=self.date, last_read=self.date, status="active")
         if data.get("source_ref"):
             b["source_ref"] = data["source_ref"]
         if old:
             require(b["source"] != "ai-suggested" and active(old), "A proposal cannot replace a fact")
             require(norm(old["text"]) != norm(text), "Identical replacement")
             b["supersedes"] = old["id"]
-            old.update(status="superseded", superseded_by=key, updated=DATE)
+            old.update(status="superseded", superseded_by=key, updated=self.date)
         self.append(name, b)
         return key
 
@@ -352,7 +352,7 @@ class Memory:
             name, b = self.get(key)
             require(b["status"] == "stale" and b["kind"] == "fact", "Only stale facts can be verified")
             require(data["source"] != "ai-suggested", "Verification needs evidence")
-            b.update(source=data["source"], updated=DATE, status="active",
+            b.update(source=data["source"], updated=self.date, status="active",
                      confidence=data.get("confidence") or "medium")
             b.pop("source_ref", None)
             if data.get("source_ref"):
@@ -369,7 +369,7 @@ class Memory:
             self.archive(key, data["reason"])
         elif op == "confirm":
             require(b["source"] == "ai-suggested", "Only proposals need confirmation")
-            b.update(source="user", updated=DATE)
+            b.update(source="user", updated=self.date)
         elif op == "update":
             require(b["kind"] != "decision" or not data.get("text") or data["text"] == b["text"],
                     "Change a decision with supersede")
@@ -378,7 +378,7 @@ class Memory:
             require(not NOISE.search(patch.get("text", "")), "Skip transient assistant activity")
             if "text" in patch and "title" not in patch:
                 patch["title"] = short_title(patch["text"])
-            b.update(patch, updated=DATE)
+            b.update(patch, updated=self.date)
         else:
             raise Refusal("Unsupported change")
         return key
@@ -388,7 +388,7 @@ class Memory:
         require(not name.startswith("archive/"), "Already archived")
         self.rows[name].remove(b)
         self.touched.add(name)
-        b.update(status="archived", reason=clean(reason), updated=DATE)
+        b.update(status="archived", reason=clean(reason), updated=self.date)
         self.append("archive/" + name, b)
 
     def check(self):
@@ -636,12 +636,12 @@ def prepare_batch(mem, data):
     for key in data.get("read", []):
         name, b = mem.get(key)
         require(active(b) and not name.startswith("sessions/"), "Only active subject blocks can be marked read")
-        b["last_read"] = DATE
+        b["last_read"] = mem.date
         mem.touched.add(name)
     summary = clean(data["summary"])
     project = slug(data["project"]) if data.get("project") else None
-    count = len(mem.rows.get(f"sessions/{DATE}.md", [])) + 1
-    entry = {"kind": "episode", "about": DATE, "source": "document",
+    count = len(mem.rows.get(f"sessions/{mem.date}.md", [])) + 1
+    entry = {"kind": "episode", "about": mem.date, "source": "document",
              "source_ref": f"projects/{project}.md" if project else "session log",
              "title": f"{count} " + summary[:64], "text": summary}
     if project:
@@ -659,7 +659,7 @@ def consolidate(mem, args):
         print("Revision", rev)
         for i, note in enumerate(notes, 1):
             print(i, note)
-        log = f"sessions/{DATE}.md"
+        log = f"sessions/{mem.date}.md"
         if log in mem.rows:
             print("Latest session:", mem.rows[log][-1]["title"] if mem.rows[log] else "none")
         if not sys.stdin.isatty():
@@ -815,7 +815,7 @@ def dispatch(root, a):
         key = consolidate(mem, a)
         if not key:
             return
-        message += " " + key + " " + DATE
+        message += " " + key + " " + mem.date
     elif op == "maintain":
         actions = mem.maintenance()
         for key, reason in actions.items():
@@ -823,7 +823,7 @@ def dispatch(root, a):
             print(key, reason, name)
             if a.apply:
                 if reason == "stale":
-                    b.update(status="stale", updated=DATE)
+                    b.update(status="stale", updated=mem.date)
                     mem.touched.add(name)
                 else:
                     mem.archive(key, reason)

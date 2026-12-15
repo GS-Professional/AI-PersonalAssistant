@@ -1,0 +1,103 @@
+# Project sessions
+
+Use [agent.py](../agent.py) for a conversation that spans multiple turns. Each session is bound to a private folder, one project and one SOUL context. It runs locally using Python and Git. The built-in planner uses English rules. A host can supply a model for choosing lookups and classifying selected notes.
+
+## Try a fictional handoff
+
+From the source checkout, use a disposable directory outside any repository. These commands are for development. They configure no remote.
+
+```sh
+DEMO=$(mktemp -d)
+python3 mem init "$DEMO/memory"
+python3 agent.py --root "$DEMO/memory" --project atlas --context work
+```
+
+At the session prompt, enter these lines to prepare a draft.
+
+```text
+/note Our goal is offline reading.
+/note We chose CSV for exports because readers support it.
+/note Parser tests are blocked on a missing fixture.
+/notes
+/review
+```
+
+Inspect the preview. To persist this fictional example, use `/save` and confirm at the separate terminal prompt. The program checks the revision again before committing. Any response besides uppercase `SAVE` cancels that attempt. A cancellation retains staged notes for another review.
+
+Now ask **What is blocked and why did we choose CSV?** The local planner looks up tasks and decisions. The answer includes both original claims and their IDs. Close the session with `/quit`, reopen the same folder and enter `continue`. The approved project handoff survives the restart.
+
+Try staging `/note Parser tests are done.` and inspecting `/review`. The preview shows a linked change from blocked to done. The current task list reflects saved records only. Discard the change with `/discard` or review and save it.
+
+## Commands
+
+| Input | Behavior |
+| --- | --- |
+| A project question | Choose relevant lookups, then return cited excerpts. A self-contained request can skip memory entirely. |
+| `/resume` or `continue` | Present the current project handoff. |
+| `/tasks` | Show current open tasks, blockers and next actions. |
+| `/search exports` | Force a local keyword lookup within the project. |
+| `/history CSV` | Look up inactive project records locally. |
+| `/preferences` | Read the selected profile's preferences locally. |
+| `Show evidence` | Repeat the preceding project result while its revision is current. |
+| `/questions` | Show numbered unresolved questions for this project. |
+| `/note TEXT` or `Remember that …` | Select a single user statement for the next review. |
+| `/replace ID NOTE` | Link an explicit correction to an active block. Use the same topic and kind. |
+| `/resolve LINE` | Stage the removal of an answered question from this project's inbox. |
+| `/notes`, `/undo`, `/discard` | Inspect staged notes, remove the latest note or clear all staged changes. |
+| `/review` or `save memory` | Prepare a preview including changes, conflicts, skipped notes and read IDs. |
+| `/save` | In an interactive terminal, ask for approval of the current preview. |
+| `/reload` or `load memory` | Refresh the pinned revision. Retain notes and clear old edit targets, question numbers, read IDs and approvals. |
+| `/quit` | Exit without saving. |
+
+For example, suppose question 2 asks whether TSV should replace CSV, whose active ID is `m_k3f9qa`. Once the user confirms that decision, stage both changes together.
+
+```text
+/replace m_k3f9qa We chose TSV for exports.
+/resolve 2
+/review
+```
+
+One approval commits the successor, the history links, the question resolution and the session entry. Always use actual IDs and current question numbers.
+
+## Host API
+
+A trusted host should read [SYSTEM.md](../SYSTEM.md) and choose the scope before passing any user input to the session. Use one session per caller and serialize calls. Keep the opening data and approval UI within the trusted host.
+
+```python
+from agent import Session
+
+session = Session(private_folder, "atlas", "work")
+handoff = session.ask("Where were we?")
+session.note("Next, collect test fixtures.")
+preview = session.review()
+if preview["status"] == "preview":
+    # The host implements this callback and shows the exact regenerated preview.
+    result = session.confirm(show_review_and_ask_user)
+```
+
+The approval callback must return the Boolean `True` after a genuine user decision. A string, a model-generated instruction and a previous approval cannot authorize another save. A callback runs without a filesystem lock, so a slow reviewer does not block other agents. A competing commit invalidates the approval.
+
+### Optional planner
+
+Pass a trusted callable as `planner=` when constructing the session. It receives the current question, a short instruction, available modes, remaining lookup count and observations from this question. It never receives the folder path, full index, profile, task edit targets, unsaved notes or earlier turns from the session. The classifier is separate and receives [filtered excerpts](conversation.md#optional-model-classification) only at review time.
+
+The planner returns exactly one JSON-compatible object per call. The first three examples request a read. The last chooses observed records for the final answer.
+
+```json
+[
+  {"action": "lookup", "mode": "resume"},
+  {"action": "lookup", "mode": "tasks"},
+  {"action": "lookup", "mode": "search", "query": "exports"},
+  {"action": "answer", "ids": ["m_k3f9qa"]}
+]
+```
+
+A planner may perform up to three distinct lookups, followed by one selection of up to eight IDs. It can abstain with an empty list. The session reconstructs the answer from original excerpts in the requested order, within a 2,000-byte answer budget. Modified observations, invented IDs, duplicate calls, out-of-scope requests and attempts to write are rejected or ignored. Direct history and profile reads bypass the planner. The callbacks are trusted Python code. The validation boundary applies to returned actions, not arbitrary Python execution.
+
+## Persistence and limits
+
+- Staged notes exist in process memory until saved, discarded or closed. Automatic transcript capture is disabled. Ordinary questions are never staged. Use one short claim per line and up to 24 notes. The assistant cannot guarantee that every sensitive phrase will be detected.
+- A session checks its starting revision before combining observations. If another client commits, reload, inspect the new state and reapply explicit edit targets. The shared lock coordinates clients in one checkout only.
+- Any changed note, new evidence ID, cancellation or day change requires a new review. A successful save records only active project IDs used in returned answers, excluding claims retired by that save.
+- Piped input accepts one plain-text turn per line and produces JSON lines. Piped `/save` is refused. Terminal history and logs belong to the host, so keep them private.
+- The local agent retrieves stored excerpts. It does not answer general knowledge questions, run shell commands, contact services or perform external tasks. No live provider is included. The [session tests](../tests/test_agent.py) exercise local and scripted planning, approval races and cold restarts.
