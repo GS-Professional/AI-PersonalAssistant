@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-KINDS = ("identity", "preference", "fact", "decision", "procedure", "episode", "goal")
+KINDS = ("identity", "preference", "fact", "decision", "procedure", "episode", "goal", "link")
 SOURCES = ("user", "ai-suggested", "document")
 LEVELS = ("high", "medium", "low")
 GROUPS = ("people", "projects", "knowledge", "workflows", "sessions")
@@ -82,6 +82,32 @@ def soul(context):
 
 def goals(context):
     return soul(context).replace("SOUL.md", "GOALS.md")
+
+
+def links(context, project):
+    return soul(context).replace("SOUL.md", f"links/{slug(project)}.md")
+
+
+def link_context(name):
+    path = Path(name.removeprefix("archive/"))
+    if path.parent.name != "links":
+        return None
+    context = "default" if len(path.parts) == 2 else path.parent.parent.name
+    require(path.as_posix() == links(context, path.stem), "Invalid connection path")
+    return context
+
+
+def endpoint_in_scope(name, context, project):
+    name = name.removeprefix("archive/")
+    return name in (soul(context), subject("projects/" + project)) or name.startswith(
+        ("people/", "knowledge/", "workflows/"))
+
+
+def endpoints(row):
+    pair = row["text"].split(" ↔ ")
+    require(len(pair) == 2 and pair[0] < pair[1] and all(re.fullmatch(ID, k) for k in pair),
+            "Expected two ordered, distinct memory IDs")
+    return tuple(pair)
 
 
 def valid_date(value):
@@ -256,6 +282,11 @@ def validate(b, name):
             f"{name} invalid metadata")
     require(slug(b["about"]) == owner(name), f"{name} subject mismatch")
     require((b["kind"] == "goal") == name.endswith("GOALS.md"), "Goal context mismatch")
+    require((b["kind"] == "link") == (link_context(name) is not None), "Connection scope mismatch")
+    if b["kind"] == "link":
+        endpoints(b)
+        require(b["source"] == "user" and b["status"] in ("active", "archived")
+                and b["title"] == "Connection " + b["id"], "Invalid connection")
     if "goal_project" in b:
         require(b["kind"] == "goal" and slug(b["goal_project"]), "Only goals can link a project")
     if "progress" in b:
@@ -332,6 +363,10 @@ def available(root, history=True, context=None):
         if (context is None or name == goals(context)) and path.exists():
             require(name == "GOALS.md" or name == goals(path.parent.name), "Invalid goal context")
             yield name
+    for p in sorted([*root.glob("links/*.md"), *root.glob("contexts/*/links/*.md")]):
+        name = p.relative_to(root).as_posix()
+        if context is None or context == link_context(name):
+            yield name
     for group in GROUPS:
         if group == "sessions" and not history:
             continue
@@ -341,7 +376,10 @@ def available(root, history=True, context=None):
         for p in sorted((root / "archive").rglob("*.md")):
             name = p.relative_to(root).as_posix()
             target = name.removeprefix("archive/")
-            if target.endswith(("SOUL.md", "GOALS.md")):
+            if link_context(name) is not None:
+                if context is not None and context != link_context(name):
+                    continue
+            elif target.endswith(("SOUL.md", "GOALS.md")):
                 scope_file = goals if target.endswith("GOALS.md") else soul
                 if context is not None and target != scope_file(context):
                     continue
@@ -401,6 +439,8 @@ class Memory:
     def get(self, key, editable=False):
         require(key in self.by_id, "Unknown block id")
         name, b = self.by_id[key]
+        if b["kind"] == "link":
+            require(link_context(name) == self.context, "Select the correct context")
         if name.endswith(("SOUL.md", "GOALS.md")):
             require(name.removeprefix("archive/") in (soul(self.context), goals(self.context)),
                     "Select the correct context")
@@ -416,9 +456,22 @@ class Memory:
         self.by_id[b["id"]] = (name, b)
         self.touched.add(name)
 
+    def connect(self, project, left, right):
+        name = links(self.context, project)
+        pair = sorted((left, right))
+        for endpoint in pair:
+            path, row = self.get(endpoint, editable=True)
+            require(active(row) and endpoint_in_scope(path, self.context, project), "Invalid connection target")
+        key = "m_" + "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(6))
+        require(key not in self.by_id, "ID collision. Retry.")
+        self.append(name, dict(id=key, kind="link", about=project, title="Connection " + key,
+                               text=" ↔ ".join(pair), source="user", confidence="high", status="active",
+                               created=self.date, updated=self.date, last_read=self.date))
+        return key
+
     def add(self, data, old=None, log=False):
         kind = data["kind"]
-        require(kind in KINDS, "Invalid kind")
+        require(kind in KINDS and kind != "link", "Invalid kind. Use reviewed connections for links")
         about = slug(data["about"])
         group = data.get("group") or {
             "identity": "core", "preference": "core" if about == "self" else "people",
@@ -496,6 +549,7 @@ class Memory:
             self.touched.add(name)
             return key
         name, b = self.get(key, editable=True)
+        require(b["kind"] != "link" or op == "forget", "Archive a connection before replacing it")
         self.touched.add(name)
         if op == "supersede":
             group = "core" if name.endswith("SOUL.md") else name.split("/")[0]
@@ -606,6 +660,11 @@ class Memory:
             for b in rows:
                 validate(b, name)
                 project = name.removeprefix("archive/")
+                if b["kind"] == "link":
+                    for endpoint in endpoints(b):
+                        target = self.by_id.get(endpoint)
+                        require(target and endpoint_in_scope(target[0], link_context(name), b["about"]),
+                                "Missing or out-of-scope connection endpoint")
                 if "task_id" in b:
                     prev = self.by_id.get(b.get("supersedes"))
                     require(prev and task_state(prev[1]) and task_key(prev[1]) == b["task_id"],
@@ -691,7 +750,7 @@ class Memory:
                  f"Inbox {notes} ({unresolved} open) | review {len(self.maintenance())} | oversized {len(self.oversized())}"]
         entries = []
         for name in sorted(self.rows):
-            if name.startswith(("archive/", "sessions/", "contexts/")) or name in ("SOUL.md", "GOALS.md"):
+            if name.startswith(("archive/", "sessions/", "contexts/", "links/")) or name in ("SOUL.md", "GOALS.md"):
                 continue
             rows = [b for b in self.rows[name] if active(b)]
             if rows:
@@ -991,7 +1050,7 @@ def parser():
             cmd.add_argument("--reason", required=True)
         if op == "add":
             cmd.add_argument("--group", choices=("core", *GROUPS))
-            cmd.add_argument("--kind", choices=KINDS, required=True)
+            cmd.add_argument("--kind", choices=[k for k in KINDS if k != "link"], required=True)
             cmd.add_argument("--about", required=True)
         if op in ("add", "supersede", "update"):
             cmd.add_argument("--text", required=op != "update")

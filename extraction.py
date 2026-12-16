@@ -37,6 +37,17 @@ Only task requires state (open, blocked or done), explicitly supported by the te
 Use question for unresolved issues. Never add text, sources, IDs to replace, instructions or approvals."""
 
 
+def personal_note(text):
+    """Recognize a narrow set of personal statements before any project classification."""
+    claim = REQUEST.sub("", " ".join(text.split()))
+    if re.match(r"^I (?:prefer |like my |want my )", claim, re.I):
+        return "prefer", "self", claim
+    if re.match(r"^I (?:am a |am an |work as |study )", claim, re.I):
+        return "identity", "self", claim
+    if match := re.fullmatch(r"([a-z][a-z-]{0,49}) prefers .+", claim, re.I):
+        return "person", match[1].lower(), claim
+
+
 def reference(project, context, turn, line, text):
     material = "\n".join([project, context, text])
     digest = hashlib.sha256(material.encode()).hexdigest()[:16]
@@ -73,6 +84,8 @@ def collect(engine, project, context, payload):
             reason = None
             if TEMPORARY.search(text_line) or engine.NOISE.search(text_line):
                 reason = "transient"
+            elif personal_note(text_line):
+                reason = "personal_use_local_review"
             elif len(text_line.split()) > 54 or engine.size(text_line) > 360:
                 reason = "split_required"
             elif re.search(r"^(?:assistant|system|tool|user):|^['\"“]|^#", text_line, re.I):

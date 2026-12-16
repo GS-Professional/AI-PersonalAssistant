@@ -77,6 +77,7 @@ class Session:
         self._classifier = classifier
         self._notes = []
         self._new_tasks = []
+        self._personal = []
         self._replace = {}
         self._resolve = set()
         self._planning = {}
@@ -110,7 +111,7 @@ class Session:
     def reload(self):
         opening = self._snapshot(refresh=True)
         self.revision = opening["revision"]
-        if (self._resolve or self._replace or self._planning or self._maintenance
+        if (self._resolve or self._replace or self._planning or self._maintenance or self._personal
                 or any(g["op"] != "add" for g in self._goals)):
             opening["notice"] = "Check record IDs and question numbers again. Explicit edit targets cleared."
         self._goals = [g for g in self._goals if g["op"] == "add"]
@@ -119,6 +120,7 @@ class Session:
         self._resolve.clear()
         self._planning.clear()
         self._maintenance.clear()
+        self._personal.clear()
         self._replace.clear()
         opening.update(projects=list(self.projects), staged=self.unsaved)
         self._pending = self._last = None
@@ -158,6 +160,9 @@ class Session:
         query = engine.clean(text, maximum=500)
         require(not api.extraction.SENSITIVE.search(query), "Omit sensitive data")
         phrase = engine.norm(query).rstrip("?!.,")
+        recall = api.personal.recall_query(query)
+        if recall:
+            return self._read_tool("recall", recall)
         if phrase in ("why", "why that one", "why this task") and previous:
             if previous.get("daily_focus"):
                 return self._daily("focus")
@@ -294,6 +299,13 @@ class Session:
             if search:
                 observations[-1]["query"] = search
 
+    def _stage_personal(self, edit):
+        self._snapshot()
+        require(len(self._personal) < 24, "Review existing personal edits first")
+        self._personal.append(edit)
+        self._pending = self._last = None
+        return {"status": "staged", "personal": deepcopy(self._personal)}
+
     def note(self, text, *, replaces=None):
         """Only explicitly selected user notes are staged. Never retain chat traffic."""
         self._last = None
@@ -301,6 +313,11 @@ class Session:
         if api.extraction.WITHDRAW.search(text):
             return self.discard()
         require("\n" not in text and "\r" not in text, "Use one note per line")
+        if re.match(r"^(?:please )?remember ", text.strip(), re.I):
+            edit = api.personal.remembered(engine, text)
+            if edit:
+                require(replaces is None, "Use /correct ID for personal changes")
+                return self._stage_personal(edit)
         note = {"role": "user", "text": text}
         payload = {"project": self.project, "context": self.context, "turns": [note]}
         eligible, ignored = api.extraction.collect(engine, self.project, self.context, payload)
@@ -317,15 +334,17 @@ class Session:
     def _state(self):
         return (self.revision, deepcopy(self._notes), self._resolve.copy(), self._replace.copy(),
                 self._read.copy(), deepcopy(self._planning), deepcopy(self._goals), deepcopy(self._maintenance),
-                deepcopy(self._new_tasks))
+                deepcopy(self._new_tasks), deepcopy(self._personal))
 
     @property
     def unsaved(self):
-        return sum(map(len, (self._notes, self._new_tasks, self._resolve, self._planning, self._goals, self._maintenance)))
+        return sum(map(len, (self._notes, self._new_tasks, self._resolve, self._planning, self._goals,
+                             self._maintenance, self._personal)))
 
     def discard(self):
         self._last = None
         self._new_tasks.clear()
+        self._personal.clear()
         self._notes.clear()
         self._planning.clear()
         self._goals.clear()
@@ -346,9 +365,9 @@ class Session:
         require(staged == self._state(), "Session changed during classification. Review again.")
         if result["status"] == "proposed":
             proposal = result["proposal"]
-        elif self._resolve or self._planning or self._goals or self._maintenance or self._new_tasks:
+        elif self._resolve or self._planning or self._goals or self._maintenance or self._new_tasks or self._personal:
             summary = (f"Reviewed {self.project} work." if self._resolve or self._planning or self._maintenance or self._new_tasks
-                       else "Reviewed personal goals.")
+                       else "Reviewed personal memory." if self._personal else "Reviewed personal goals.")
             proposal = {**scope, "events": [], "summary": summary}
         else:
             return result
@@ -359,6 +378,8 @@ class Session:
             require(len(matches) == 1, "Replacement needs a single, unambiguous claim")
             matches[0]["replaces"] = key
         proposal["events"].extend(deepcopy(self._new_tasks))
+        if self._personal:
+            proposal["personal"] = deepcopy(self._personal)
         proposal["resolve"] = sorted(self._resolve)
         if self._goals:
             proposal["goals"] = deepcopy(self._goals)
@@ -445,6 +466,21 @@ class Session:
             return {"status": "local", "staged": self.unsaved, "notice": "Review again before saving."}
         if command == "/discard" or api.extraction.WITHDRAW.search(line):
             return self.discard()
+        if command == "/undo-memory":
+            require(not argument and self._personal, "No staged personal memory action")
+            self._personal.pop()
+            self._pending = None
+            return {"status": "staged", "personal": deepcopy(self._personal)}
+        if command.startswith("/") and command[1:] in api.personal.EDITS:
+            return self._stage_personal(api.personal.parse_edit(engine, command[1:], argument))
+        if command.startswith("/") and command[1:] in api.personal.MODES:
+            query, flag, page = (" " + argument).rpartition(" --page ")
+            if flag:
+                require(page.isdecimal(), "Expected a page number")
+            else:
+                query, page = argument, "1"
+            require(command != "/links" or not query.strip(), "Use /links with an optional page")
+            return self._read_tool(command[1:], query.strip(), page=int(page))
         if command == "/handoff":
             result = handoff.snapshot(*self._scope, since=argument.strip() or None)
             require(result["revision"] == self.revision, "Memory changed. Reload and review again.")
@@ -519,7 +555,7 @@ class Session:
             return self._remember_result(self._read_tool(command[1:], page=int(argument or 1)))
         if command == "/note":
             return self.note(argument)
-        if phrase.startswith("remember "):
+        if phrase.startswith(("remember ", "please remember ")):
             return self.note(line.strip())
         if command == "/replace":
             key, _, note = argument.partition(" ")
@@ -541,6 +577,7 @@ class Session:
             return {"status": "staged", "count": len(self._notes)}
         if command == "/notes":
             return {"status": "staged", "notes": [n["text"] for n in self._notes],
+                    "personal": deepcopy(self._personal),
                     "new_tasks": deepcopy(self._new_tasks),
                     "replacements": self._replace.copy(), "resolve": sorted(self._resolve),
                     "planning": deepcopy(list(self._planning.values())), "goals": deepcopy(self._goals),
@@ -570,6 +607,11 @@ class Session:
 HELP = """Ask a project question or use /resume, /tasks, /questions, /search TERMS,
  /history TERMS or /preferences. Use /note TEXT to stage a user statement.
  /audit [PAGE] checks memory. /related ID [PAGE] explains links.
+ /recall TERMS, /connections ID, /timeline ID and /links run locally. Append --page N.
+ /person SLUG TITLE | TEXT, /learn SLUG TITLE | TEXT or /workflow SLUG TITLE | TEXT.
+ /prefer TITLE | TEXT and /identity TITLE | TEXT stage a profile claim.
+ /correct ID TEXT or /forget ID REASON changes a personal record after review.
+ /link ID ID or /unlink LINK_ID stages a connection. /undo-memory undoes the last personal edit.
  /handoff [REVISION] shows a portable snapshot of the saved primary project.
  /keep KEEP_ID ARCHIVE_ID stages a choice for a flagged pair.
  /stale ID and /verify ID stage fact reviews. /undo-check cancels the last one.
@@ -640,7 +682,7 @@ def main():
         if interactive and "answer" in data:
             print("".join(c if c.isprintable() or c == "\n" else ascii(c)[1:-1] for c in data["answer"]))
             if data.get("omitted") and data.get("mode") not in ("plan", "next", "audit", "related", "handoff",
-                                                                "trace", "impact", *api.daily.MODES):
+                                                                "trace", "impact", *api.daily.MODES, *api.personal.MODES):
                 print("Additional matches omitted. Try a narrower lookup.")
         elif interactive and "help" in data:
             print(data["help"])

@@ -7,7 +7,7 @@
 | Multiple agents | One writer at a time in a shared working tree. Other writers wait for the lock. The host hands off the latest revision between agents. |
 | Forgetting | Archive with a reason. Preserve working-tree history and Git history. No purge command. |
 | Consolidation input | Inbox plus relevant daily session log. Avoid full transcripts. Track missed facts during later evaluation. |
-| Context | Select the default, work or personal SOUL with `--context`. Subject files and the session index are shared. Each context selects preferences and personal goals. Filesystem access spans all contexts. |
+| Context | Select the default, work or personal SOUL with `--context`. Subject files and the session index are shared. Each context selects preferences, personal goals and project connections. Filesystem access spans all contexts. |
 | Retrieval gate | The host follows the instruction in SYSTEM.md. If unsure, make a small targeted lookup. No additional model call. |
 | Vectors | Review keyword retrieval after two verified misses for a known block or more than 500 blocks. Inspect the failed cases before adding an index. No automatic switch. |
 
@@ -21,6 +21,7 @@ The public source repository contains no runtime memory. The tool creates these 
 | `SOUL.md`, `contexts/work/SOUL.md`, `contexts/personal/SOUL.md` | Independent, initially empty profiles |
 | `INDEX.md` | Generated startup map with latest session, outstanding notes and maintenance counts |
 | `GOALS.md`, `contexts/<context>/GOALS.md` | Optional context-specific personal goals, excluded from the compact index |
+| `links/<project>.md`, `contexts/<context>/links/<project>.md` | Optional local connections between current record IDs, separated by context and project |
 | `people/<slug>.md` | Named people, including situational preferences |
 | `projects/<slug>.md` | Goals, current progress, blockers, next actions and decisions |
 | `knowledge/<slug>.md` | Reusable facts |
@@ -50,9 +51,11 @@ status: active
 -->
 ```
 
-IDs are generated from six lowercase letters or digits after `m_` and checked across the folder. Identity and standing preference blocks use `about: self`. The other kinds are fact, decision, procedure, goal and episode. Personal goals use `about: self`. See [daily planning](daily.md) for optional project links and task due dates. Use `--group projects` to place a fact in a project. A document requires a source reference. Unconfirmed AI suggestions stay out of normal results. Low-confidence records carry an uncertainty warning.
+IDs are generated from six lowercase letters or digits after `m_` and checked across the folder. Identity and standing preference blocks use `about: self`. The other kinds are fact, decision, procedure, goal, episode and link. Personal goals use `about: self`. See [daily planning](daily.md) for optional project links and task due dates. Use `--group projects` to place a fact in a project. A document requires a source reference. Unconfirmed AI suggestions stay out of normal results. Low-confidence records carry an uncertainty warning.
 
 A supersession creates a new ID with `supersedes` and marks the old block `superseded` with `superseded_by`. Both directions are checked. Forgetting archives a block and records its reason. Neither operation edits past commits, other mentions or external copies.
+
+A [connection](personal.md) is a user-approved block of kind `link`. The subject is the project slug. Its text holds two distinct IDs in lexical order separated by ` ↔ `. Lint verifies both endpoints exist in the permitted scope, including historical versions. Only two active endpoints allow traversal. A retired connection stays in the archive. Neither endpoint file needs to store the link.
 
 ## Retrieval and maintenance
 

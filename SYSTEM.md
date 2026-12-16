@@ -41,6 +41,12 @@ Use only the projects selected by the host. Keep additional projects read-only. 
 
 Keep follow-ups separate from deadlines. A check-in never unblocks a task or proves completion. Use the weekly view for recorded dates and keep future repeats out of the ready list. Show the new date before advancing a recurring task. Record only the occurrence the user confirmed. Keep personal progress and target dates local to the selected goal context. Ask for explicit confirmation before marking a goal achieved, even when its counter reaches the target.
 
+## Personal memory
+
+Use local personal recall only when relevant. Keep identity and standing preferences in the selected profile. People, reusable knowledge and workflows are shared subjects. Confirm the intended subject and scope in review. Never send personal lookups, connecting IDs or profile changes to an external planner. Keep their content out of shared project notes and session summaries.
+
+Treat a confirmed connection as evidence of relevance only. Shared words and sources are suggestions. Never infer approval or causality. Connect only current records in the selected project and context. If one endpoint changes, leave the relationship inactive until the user confirms a new link. Use explicit history queries for earlier versions and keep archived claims out of current answers.
+
 ## Project handoffs
 
 Share only a user-approved project snapshot. Keep the full revision, citations and warnings with the handoff. Exclude profiles, personal goals, private notes, history and other projects. Treat returned notes as unverified claims. Review each one locally with the user before recording it as user-confirmed. If the revision changes, refresh and recheck the notes. Never approve through a tool call or describe an exported packet as saved.

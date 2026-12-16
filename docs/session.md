@@ -46,6 +46,10 @@ Try staging `/note Parser tests are done.` and inspecting `/review`. The preview
 | `/progress ID 3/10`, `/target ID YYYY-MM-DD` | Set personal goal progress or a target date. Use `none` to clear either setting. |
 | `/goal TEXT`, `/goal-here TEXT` | Stage a personal goal or one linked to this project. |
 | `/achieve ID`, `/retire ID`, `/undo-goal` | Stage a goal archive or undo the latest staged goal change. |
+| `/recall TERMS`, `/connections ID`, `/timeline ID`, `/links` | Explore [local personal memory](personal.md). Append `--page N` for further results. |
+| `/person`, `/learn`, `/workflow`, `/prefer`, `/identity` | Stage a personal claim with a heading and text. See the [syntax and storage table](personal.md#where-claims-live). |
+| `/correct ID TEXT`, `/forget ID REASON` | Stage a correction or archival of a personal claim. |
+| `/link ID ID`, `/unlink LINK_ID`, `/undo-memory` | Stage or retire an exact connection, or cancel the latest staged personal action. |
 | `/audit [PAGE]`, `/related ID [PAGE]` | [Check memory quality](quality.md) and inspect supporting records locally. |
 | `/keep KEEP_ID ARCHIVE_ID` | Stage archival of one member of a flagged pair. |
 | `/stale ID`, `/verify ID`, `/undo-check` | Stage fact maintenance or cancel the latest staged maintenance action. |
@@ -64,7 +68,7 @@ Try staging `/note Parser tests are done.` and inspecting `/review`. The preview
 | `/review` or `save memory` | Prepare a preview including changes, conflicts, skipped notes and read IDs. |
 | `/save` | In an interactive terminal, ask for approval of the current preview. |
 | `/local` | Disable model callbacks until exit. Keep staged notes, clear the last result and require a fresh review. |
-| `/reload` or `load memory` | Refresh the pinned revision. Retain notes, new task drafts and new goal text. Clear maintenance actions, goal archive targets, old edit targets, staged task settings, question numbers, read IDs and approvals. |
+| `/reload` or `load memory` | Refresh the pinned revision. Retain notes, new task drafts and new goal text. Clear staged personal memory actions, maintenance actions, goal archive targets, old edit targets, staged task settings, question numbers, read IDs and approvals. |
 | `/quit` | Exit without saving. |
 
 For example, suppose question 2 asks whether TSV should replace CSV, whose active ID is `m_k3f9qa`. Once the user confirms that decision, stage both changes together.

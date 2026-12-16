@@ -13,6 +13,7 @@ from pathlib import Path
 
 import daily
 import extraction
+import personal
 import planning
 import quality
 
@@ -106,10 +107,14 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
     path = engine.subject("projects/" + engine.slug(project))
     profile = engine.soul(context)
     require(mode in {"auto", "resume", "tasks", "plan", "next", "search", "preferences", "history", "skip", "questions",
-                     "audit", "related", "trace", "impact", *daily.MODES},
+                     "audit", "related", "trace", "impact", *daily.MODES, *personal.MODES},
             "Unknown mode")
     if mode == "auto":
-        mode = route(question, project)
+        recall = personal.recall_query(question)
+        if recall:
+            mode, question = "recall", recall
+        else:
+            mode = route(question, project)
         if mode == "skip" and engine.slug(project) in re.findall(r"[\w-]+", question.casefold()):
             mode = "search"
     if mode == "skip":
@@ -120,6 +125,9 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
         require(engine.file_at(root, profile).exists(), "Unknown context")
         require(not engine.git(root, "status", "--porcelain"), "Review uncommitted edits before recall.")
         revision = engine.head(root)
+        if mode in personal.MODES:
+            result = personal.lookup(engine, root, project, context, mode, question, page)
+            return {**result, "project": project, "context": context, "revision": revision}
         if mode in daily.MODES:
             names = daily.scope(engine, project, include_projects)
             goals = local_rows(root, engine.goals(context)) if mode in ("goals", "today", "attention", "week", "focus") else []
@@ -330,7 +338,7 @@ def build_plan(memory, project, payload):
     """Translate reviewed events into the same actions used by mem consolidate."""
     engine.options(payload, ("revision", "project", "context", "summary", "events"),
                    ("revision", "project", "context", "summary", "events", "read", "resolve", "planning",
-                    "goals", "maintenance"))
+                    "goals", "maintenance", "personal"))
     require(payload["revision"] == engine.head(memory.root), "Stale revision. Reload before review.")
     require(payload["project"] == project and payload["context"] == memory.context, "Scope mismatch")
     events = payload["events"]
@@ -449,9 +457,11 @@ def build_plan(memory, project, payload):
     batch = {"actions": actions, "summary": summary, "context": memory.context,
              "revision": payload["revision"], "read": sorted(set(read) - retired - set(updated))}
     goal_report, goal_ids = goal_changes(memory, project, payload.get("goals", []))
-    if (path in memory.rows and (actions or plans or not goal_report)) or any(a["op"] == "add" for a in actions):
+    private_report, private_ids = personal.apply(engine, memory, project, payload.get("personal", []), retired)
+    if (path in memory.rows and (actions or plans or checks or not (goal_report or private_report))) or any(
+            a["op"] == "add" for a in actions):
         batch["project"] = project
-    return batch, report + goal_report, goal_ids + updated
+    return batch, report + goal_report + private_report, goal_ids + updated + private_ids
 
 
 def checkpoint(root, project, context, payload, *, approval=None):
@@ -566,6 +576,11 @@ def main():
     links.add_argument("--page", type=int, default=1)
     for op in ("trace", "impact"):
         commands.add_parser(op).add_argument("id", help="Exact task title or current ID")
+    for op in personal.MODES:
+        view = commands.add_parser(op)
+        if op != "links":
+            view.add_argument("id", metavar="QUERY" if op == "recall" else "ID")
+        view.add_argument("--page", type=int, default=1)
     for mode in daily.MODES:
         view = commands.add_parser(mode)
         view.add_argument("--include-project", action="append", default=[])

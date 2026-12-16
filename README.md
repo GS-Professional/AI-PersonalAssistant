@@ -8,6 +8,8 @@ Resume a project in a fresh conversation, check the reason behind a decision and
 
 ## What it remembers
 
+**Connect personal memory to a project.** A local session can remember a preference, a person's schedule or a reusable procedure. Ask “What do you remember about Maya?” to see matching records and any connections you approved. The [personal memory guide](docs/personal.md) explains which files are shared, how to correct a claim and how to inspect earlier decisions.
+
 Suppose Atlas used CSV because an offline reader needed it. The reader changes and the user selects TSV. A new session should retrieve TSV, the reason and the source. An explicit history query should still find the old CSV decision. A suggestion to try XML stays out of normal recall until the user accepts it.
 
 | Question | Where the assistant looks |
@@ -98,6 +100,7 @@ python3 -m unittest discover -s tests -v
 | Daily planning | Cross-project shortlist, task deadlines, context-specific goals and attention checks | Implemented, synthetic checks only |
 | Commitments | Follow-ups, recurring tasks, seven-day agenda, measurable goal progress and target dates | Implemented, synthetic checks only |
 | Task dialogue | English task requests, contextual references, prerequisite and impact traces, personalized focus recommendations | Implemented, synthetic checks only |
+| Personal memory | Local profile and subject edits, approved connections, linked recall and version history | Implemented, synthetic checks only |
 | Memory review | Conflict and duplicate checks, related records, reviewed archival, freshness and cold recall checks | Implemented, synthetic checks only |
 | Model adapters | OpenAI, Anthropic, Gemini, Z.ai, DeepSeek, Ollama and compatible Chat Completions endpoints | Implemented, synthetic checks only |
 | Agent portability | Project instructions, revision-bound Markdown handoffs, reviewed return packets and local MCP tools | Implemented, synthetic checks only |
