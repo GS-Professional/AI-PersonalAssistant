@@ -143,6 +143,12 @@ class Session:
             self._last = {"daily_focus": True}
         return result
 
+    def _changes(self, since=None, page=1):
+        self._last = None
+        result = handoff.project_changes(*self._scope, since=since, page=page)
+        require(result["revision"] == self.revision, "Memory changed. Reload and review again.")
+        return result
+
     def _remember_result(self, result):
         if result.get("mode") == "next" and result["items"] and result["items"][0]["group"] == "ready":
             result["task_id"] = result["items"][0]["id"]
@@ -162,6 +168,9 @@ class Session:
         query = engine.clean(text, maximum=500)
         require(not api.extraction.SENSITIVE.search(query), "Omit sensitive data")
         phrase = engine.norm(query).rstrip("?!.,")
+        if phrase in ("what changed", "what changed since last time", "what changed in the last update",
+                      "what changed on " + self.project, "what changed in " + self.project):
+            return self._changes()
         recall = api.personal.recall_query(query)
         if recall:
             return self._read_tool("recall", recall)
@@ -511,6 +520,15 @@ class Session:
                 query, page = argument, "1"
             require(command not in ("/links", "/health") or not query.strip(), "Unexpected query")
             return self._read_tool(command[1:], query.strip(), page=int(page))
+        if command == "/changes":
+            fields = argument.split()
+            page = 1
+            if len(fields) >= 2 and fields[-2] == "--page":
+                require(fields[-1].isdecimal(), "Expected a page number")
+                page = int(fields[-1])
+                fields = fields[:-2]
+            require(len(fields) <= 1, "Use /changes [FULL_REVISION] [--page N]")
+            return self._changes(fields[0] if fields else None, page)
         if command == "/handoff":
             result = handoff.snapshot(*self._scope, since=argument.strip() or None)
             require(result["revision"] == self.revision, "Memory changed. Reload and review again.")
@@ -646,6 +664,7 @@ HELP = """Ask a project question or use /resume, /tasks, /questions, /search TER
  /correct ID TEXT or /forget ID REASON changes a personal record after review.
  /link ID ID or /unlink LINK_ID stages a connection. /undo-memory undoes the last personal edit.
  /handoff [REVISION] shows a portable snapshot of the saved primary project.
+ /changes [REVISION] shows the latest project update or compares revisions. Append --page N.
  /keep KEEP_ID ARCHIVE_ID stages a choice for a flagged pair.
  /stale ID and /verify ID stage fact reviews. /undo-check cancels the last one.
  /plan [PAGE] lists unfinished work. /next suggests a ready task.
@@ -714,7 +733,7 @@ def main():
         # terminal show answers first, escaping non-printable record content.
         if interactive and "answer" in data:
             print("".join(c if c.isprintable() or c == "\n" else ascii(c)[1:-1] for c in data["answer"]))
-            if data.get("omitted") and data.get("mode") not in ("plan", "next", "audit", "related", "handoff",
+            if data.get("omitted") and data.get("mode") not in ("plan", "next", "audit", "related", "handoff", "changes",
                                                                 "trace", "impact", *api.daily.MODES, *api.personal.MODES):
                 print("Additional matches omitted. Try a narrower lookup.")
         elif interactive and "help" in data:

@@ -30,6 +30,16 @@ The snapshot shows the project, context, revision, task counts, unresolved quest
 - `export --since FULL_REVISION` compares the selected file with an ancestor. It reports counts of additions, edits, replacements and removals without exporting old text. A replacement chain still present in the subject counts once. If maintenance moved intermediate links to the archive, the endpoints may count as a removal and an addition.
 - The revision belongs to the entire folder. Even an unrelated commit invalidates an old packet. Refresh, compare and recheck the notes. Never simply substitute a newer hash.
 
+## Compare a saved revision
+
+An export with `--since` labels changed records in the ordinary snapshot. To review only the changes, run the following locally with `REVISION` set to the full hash from the earlier handoff.
+
+```sh
+python3 handoff.py --root "$VAULT" --project atlas --context work changes --since "$REVISION" --json
+```
+
+Omit `--since` for the latest meaningful project update or add `--page 2` for more results. [Project changes](session.md#project-changes) explains the comparison boundary. This local view adds no MCP tools and does not create a return packet.
+
 ## Return notes for review
 
 When the user asks to save, the assistant returns a `project-notes-v1` object as shown in the [instructions](../PROJECT_INSTRUCTIONS.md). Save just that object as `notes.json` in the private exchange directory. Avoid copying Markdown fences or an entire model response.

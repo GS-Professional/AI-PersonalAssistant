@@ -21,20 +21,26 @@ def screen(text):
             "Possible sensitive content. Review the project locally.")
 
 
-def change_counts(root, path, revision, since, records):
-    """Compare only active records in the selected file. Never export old text or commit messages."""
+def check_baseline(root, revision, since):
     require(isinstance(since, str) and len(since) == len(revision) and re.fullmatch(REVISION, since),
             "Use a full prior revision")
     engine.git(root, "merge-base", "--is-ancestor", since, revision)
+
+
+def compare_project(root, path, since, records):
+    """Compare visible endpoints. Old content and retired IDs never leave this function."""
     prior = []
-    if engine.git(root, "ls-tree", "--name-only", since, "--", path):
+    if since and engine.git(root, "ls-tree", "--name-only", since, "--", path):
         prior = engine.parse(path, engine.git(root, "show", since + ":" + path) + "\n")[1]
     before = {r["id"]: r for r in prior if engine.active(r)}
     after = {r["id"]: r for r in records if engine.active(r)}
     predecessors = {r["id"]: r["supersedes"] for r in records if r.get("supersedes")}
     replaced = set()
+    labels = {}
     # Several sequential saves may replace one decision between exports.
-    for key in after.keys() - before.keys():
+    for current in after.keys() - before.keys():
+        key = current
+        labels[current] = "added"
         visited = set()
         while key in predecessors:
             require(key not in visited, "Invalid replacement chain")
@@ -43,14 +49,108 @@ def change_counts(root, path, revision, since, records):
             if key in before:
                 require(key not in replaced and key not in after, "Ambiguous replacement chain")
                 replaced.add(key)
+                labels[current] = "replaced"
                 break
 
     def meaningful(row):
         return {k: v for k, v in row.items() if k not in ("updated", "last_read")}
 
-    return {"added": len(after.keys() - before.keys()) - len(replaced),
-            "replaced": len(replaced), "removed": len(before.keys() - after.keys() - replaced),
-            "edited": sum(meaningful(before[k]) != meaningful(after[k]) for k in before.keys() & after.keys())}
+    for key in before.keys() & after.keys():
+        if meaningful(before[key]) != meaningful(after[key]):
+            labels[key] = "edited"
+    kinds = list(labels.values())
+    counts = {kind: kinds.count(kind) for kind in ("added", "replaced", "edited")}
+    counts["removed"] = len(before.keys() - after.keys() - replaced)
+    return counts, labels
+
+
+def latest_change(root, path, revision, records):
+    """Skip read-date updates and other projects. Bound automatic history scans."""
+    history = engine.git(root, "log", "--first-parent", "-n", "25", "--format=%H", revision, "--", path)
+    for commit in history.splitlines():
+        parents = engine.git(root, "rev-list", "--parents", "-n", "1", commit).split()[1:]
+        if not parents:
+            require(engine.git(root, "rev-parse", "--is-shallow-repository") == "false",
+                    "Incomplete project history. Supply an available earlier revision.")
+        since = parents[0] if parents else None
+        counts, labels = compare_project(root, path, since, records)
+        if any(counts.values()):
+            return since, counts, labels
+    require(len(history.splitlines()) < 25, "No change in 25 project commits. Supply an earlier revision.")
+    counts, labels = compare_project(root, path, revision, records)
+    return revision, counts, labels
+
+
+def flags_for(row, conflict):
+    flags = []
+    if row["id"] in conflict:
+        flags.append("possible conflict")
+    if row["confidence"] == "low":
+        flags.append("uncertain")
+    if api.quality.aging(engine, row):
+        flags.append("check freshness")
+    return flags
+
+
+def project_changes(root, project, context, since=None, page=1):
+    """Local, paged recap of current evidence. No implicit last-seen cursor."""
+    root = Path(root).resolve()
+    path = engine.subject("projects/" + engine.slug(project))
+    automatic = since is None
+    with engine.locked(root, False, 10):
+        require(engine.file_at(root, engine.soul(context)).exists(), "Unknown context")
+        require(not engine.git(root, "status", "--porcelain"), "Review uncommitted changes before recall")
+        revision = engine.head(root)
+        records = api.local_rows(root, path)
+        if automatic:
+            since, counts, labels = latest_change(root, path, revision, records)
+        else:
+            check_baseline(root, revision, since)
+            counts, labels = compare_project(root, path, since, records)
+
+    rows = [r for r in records if engine.active(r)]
+    conflict = {r["id"] for a, b, (kind, _) in api.quality.issues(engine, rows)
+                if kind == "conflict" for r in (a, b)}
+    heading = "Latest project update" if automatic else "Since " + since[:12]
+    summary = ", ".join(f"{n} {kind}" for kind, n in counts.items())
+    header = f"{project} · {heading}\n{summary}"
+    if not any(counts.values()):
+        header += "\nNo change to active project records."
+    pages, used = [[]], 0
+    capacity = BUDGET - engine.size(header) - 110
+    for row in sorted(rows, key=api.priority):
+        key = row["id"]
+        if key not in labels:
+            continue
+        screen(row["title"])
+        screen(row["text"])
+        flags = flags_for(row, conflict)
+        if engine.task_state(row):
+            flags.extend(["priority " + row.get("priority", "normal"), "due " + row.get("due", "unset"),
+                          f"{len(engine.dependencies(row))} prerequisites"])
+            flags.extend(f"{k} {row[k]}" for k in ("followup", "repeat") if k in row)
+        action = "New version" if labels[key] == "replaced" else labels[key].capitalize()
+        label = " · ".join([action, row["updated"], row["source"], *flags])
+        line = f"[{key}] {label}\n  {row['title']} — {' '.join(row['text'].split())}"
+        if engine.size(line) + 1 > capacity:
+            line = f"[{key}] {label} · Inspect this record locally."
+        cost = engine.size(line) + 1
+        require(cost <= capacity, "Record exceeds change view budget")
+        if used + cost > capacity or len(pages[-1]) == 8:
+            pages.append([])
+            used = 0
+        pages[-1].append((line, {"id": key, "change": labels[key], "confidence": row["confidence"],
+                                 "source": row["source"], "updated": row["updated"]}))
+        used += cost
+    require(type(page) is int and 1 <= page <= len(pages), "Unknown changes page")
+    selected = pages[page-1]
+    lines = [header, *(line for line, _ in selected)]
+    if page < len(pages):
+        lines.append(f"More changes available. Repeat with --page {page + 1}.")
+    return {"status": "found" if any(counts.values()) else "no_changes", "mode": "changes",
+            "project": project, "context": context, "revision": revision, "since": since,
+            "changes": counts, "evidence": [item for _, item in selected],
+            "answer": "\n".join(lines), "page": page, "pages": len(pages), "omitted": len(labels) - len(selected)}
 
 
 def snapshot(root, project, context, since=None):
@@ -65,7 +165,10 @@ def snapshot(root, project, context, since=None):
         rows = [r for r in records if engine.active(r)]
         notes = [line for line in engine.read(root, "inbox.md").splitlines()[1:] if line]
         pending = len(api.pending_questions(notes, project))
-        changes = change_counts(root, path, revision, since, records) if since is not None else None
+        changes, labels = None, {}
+        if since is not None:
+            check_baseline(root, revision, since)
+            changes, labels = compare_project(root, path, since, records)
     for row in rows:
         screen(row["title"])
         screen(row["text"])
@@ -98,13 +201,9 @@ def snapshot(root, project, context, since=None):
     rows.sort(key=rank)
     for row in rows:
         key = row["id"]
-        flags = []
-        if key in conflict:
-            flags.append("possible conflict")
-        if row["confidence"] == "low":
-            flags.append("uncertain")
-        if api.quality.aging(engine, row):
-            flags.append("check freshness")
+        flags = flags_for(row, conflict)
+        if key in labels:
+            flags.append("new version" if labels[key] == "replaced" else labels[key])
         if key in tasks:
             flags.append("suggested next" if key == suggested else tasks[key]["group"])
         if "due" in row:
@@ -179,13 +278,18 @@ def main():
     export = sub.add_parser("export")
     export.add_argument("--since")
     export.add_argument("--json", action="store_true")
+    changes = sub.add_parser("changes")
+    changes.add_argument("--since")
+    changes.add_argument("--page", type=int, default=1)
+    changes.add_argument("--json", action="store_true")
     sub.add_parser("review")
     sub.add_parser("confirm")
     args = parser.parse_args()
     scope = (args.root, args.project, args.context)
     try:
-        if args.command == "export":
-            result = snapshot(*scope, since=args.since)
+        if args.command in ("export", "changes"):
+            result = (snapshot(*scope, since=args.since) if args.command == "export" else
+                      project_changes(*scope, since=args.since, page=args.page))
             if not args.json:
                 print(result["answer"])
                 return 0

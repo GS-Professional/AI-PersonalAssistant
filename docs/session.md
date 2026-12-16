@@ -28,6 +28,22 @@ Now ask **What is blocked and why did we choose CSV?** The local planner looks u
 
 Try staging `/note Parser tests are done.` and inspecting `/review`. The preview shows a linked change from blocked to done. The current task list reflects saved records only. Discard the change with `/discard` or review and save it.
 
+## Project changes
+
+Ask **What changed since last time?** or enter `/changes` to see the latest meaningful update to the primary project. The assistant uses Git history. It has no record of when you personally last read the project. For an exact comparison, supply the full revision from an earlier session or handoff.
+
+| Command | Result |
+| --- | --- |
+| `/changes` | Current evidence for the latest change to active project records |
+| `/changes FULL_REVISION` | Net changes from the supplied ancestor to the current revision |
+| `/changes FULL_REVISION --page 2` | The next page of the same comparison |
+
+Suppose Atlas changed from CSV to TSV and later to JSON. Comparing against the CSV revision shows one new version with the JSON decision, reason and current ID. To read the older choices, ask for `/history exports`. A record that left active memory contributes only to the removal count. The recap never displays its earlier ID or text.
+
+The comparison skips other projects, pending notes, proposals, read dates and update timestamps. It includes current task settings and flags when a changed claim may conflict with a record that stayed the same. Changes to the same ID count as edits. A chain of replacements counts once while the intermediate links remain in the subject file. Missing links can appear as a removal and an addition.
+
+The automatic lookup checks up to 25 commits touching the project along the main line of history. If that window is exhausted or a shallow clone lacks the earlier revision, use an available full revision or a complete local clone. The recap shows up to eight current claims per page within 2,000 UTF-8 bytes. It stays local and leaves read dates and staged notes alone.
+
 ## Commands
 
 | Input | Behavior |

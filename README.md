@@ -29,6 +29,7 @@ The assistant remembers what you choose to save. It does not record entire conve
 | Capability | Try in a session | Guide |
 | --- | --- | --- |
 | Resume work and check evidence | `continue`, `/search exports`, `/history CSV` | [Sessions](docs/session.md) |
+| See what changed in the project | `/changes`, `/changes FULL_REVISION` | [Project changes](docs/session.md#project-changes) |
 | Plan around blockers | `/next`, `/plan`, `/trace Release`, `/impact Parser` | [Planning](docs/planning.md) · [Task dialogue](docs/dialogue.md) |
 | Manage commitments | `/today`, `/week`, `/followups`, `/goals` | [Daily planning](docs/daily.md) |
 | Recall people, preferences and procedures | `/recall maya`, `/links`, `/timeline ID` | [Personal memory](docs/personal.md) |
@@ -126,6 +127,8 @@ What is blocked and why did we choose CSV?
 
 The answer should identify the missing fixture and cite the CSV decision. Documentation is ready to start. Use `/help` for session commands or see the [engine command reference](docs/commands.md).
 
+**4. Check what changed.** Stage `/note We switched to TSV for exports because tabs preserve commas.` Review the replacement with `/review`, then use `/save` and confirm. Enter `/changes` to see the new TSV decision and its ID. Use `/history CSV` to inspect the earlier choice.
+
 ## Using other assistants
 
 | Environment | What works today | How changes return |
@@ -144,7 +147,7 @@ The answer should identify the missing fixture and cite the CSV decision. Docume
 | Area | Implemented | What still needs verification or development |
 | --- | --- | --- |
 | Memory engine | Markdown records, IDs, contexts, locking, history, lint and maintenance | Recovery and usability with long-lived folders and multiple machines |
-| Retrieval | Scoped keyword search, cited answers, linked recall and history | Measure missed evidence and wrong matches on larger collections |
+| Retrieval | Scoped keyword search, cited answers, linked recall, project changes and history | Measure missed evidence and wrong matches on larger collections |
 | Saving | [Conversation drafts](docs/conversation.md), selected inbox filing, duplicate checks and approval | Measure missed facts, false conflicts and classification mistakes |
 | Personal assistant | Task dialogue, dependencies, recurring work, daily views and goal tracking | Evaluate recommendations against real schedules |
 | Portability | Revision-bound snapshots, return packets and a local MCP server | Verify end-to-end handoffs with live clients |
@@ -160,7 +163,7 @@ Run the synthetic suite from the repository root.
 python3 -m unittest discover -s tests -v
 ```
 
-The suite includes **152 tests**. The [cold recall test](tests/test_recall.py) runs 20 cases against a fresh clone, covering current decisions, history, missing evidence and project isolation. [Inbox tests](tests/test_consolidation.py) also check cancellation, stale approvals, conflicts and duplicate captures. These tests use temporary folders and simulated providers.
+The suite includes **160 tests**. The [cold recall test](tests/test_recall.py) runs 20 cases against a fresh clone, covering current decisions, history, missing evidence and project isolation. [Inbox tests](tests/test_consolidation.py) check cancellation, stale approvals, conflicts and duplicate captures. [Project change tests](tests/test_changes.py) check revision comparisons, incomplete history and archived content. These tests use temporary folders and simulated providers.
 
 ## Background
 
