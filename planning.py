@@ -163,3 +163,98 @@ def recommend(engine, rows, mode, page, questions):
     return {"status": "found" if items or counts["done"] or questions else "not_stored",
             "counts": counts, "items": selected, "page": page, "pages": len(pages),
             "answer": "\n".join(lines), "evidence": evidence, "omitted": len(items) - len(selected)}
+
+
+def trace(engine, rows, target, mode):
+    """Read one current task and trace its saved edges in the requested direction."""
+    tasks, _ = engine.task_graph(rows)
+    titles = {k: engine.TASK.fullmatch(t["title"])[2] for k, t in tasks.items()}
+    name = engine.norm(target)
+    if re.fullmatch(engine.ID, name):
+        matches = [k for k, row in tasks.items() if row["id"] == name]
+    else:
+        matches = [k for k in tasks if engine.norm(titles[k]) == name]
+    if len(matches) != 1:
+        hint = ("Several tasks match. Use a current ID from /plan." if matches else
+                "No matching task in the primary project. Use its exact title or current ID.")
+        return {"status": "clarify", "answer": hint, "evidence": [], "omitted": 0, "ambiguous": bool(matches)}
+
+    key = matches[0]
+    _, items, _ = analyze(engine, rows, 0)
+    by_id = {item["id"]: item for item in items}
+    groups = {k: by_id[t["id"]]["group"] if t["id"] in by_id else "done" for k, t in tasks.items()}
+    edges = {k: [] for k in tasks}
+    for k, row in tasks.items():
+        for dep in engine.dependencies(row):
+            if dep in tasks:
+                if mode == "impact":
+                    edges[dep].append(k)
+                else:
+                    edges[k].append(dep)
+
+    # Show a shared prerequisite once. Each edge cites its immediate parent.
+    root = tasks[key]
+    primary = by_id.get(root["id"])
+    lines = [primary["line"] if primary else f"Done · {titles[key]} [{root['id']}] — {root['text']}"]
+    refs = list(primary["refs"]) if primary else [root["id"]]
+    if mode == "trace" and primary and items[0] is primary and groups[key] == "ready":
+        ready = [item for item in items if item["group"] == "ready"]
+        if len(ready) == 1:
+            lines.append("Only one task is ready in this project.")
+        else:
+            other = ready[1]
+            today = engine.dt.date.today().isoformat()
+            criteria = (
+                ("earlier urgent deadline", lambda i: urgency(i["effective_due"], today)),
+                ("higher effective priority", lambda i: i["effective_priority"]),
+                ("earlier upcoming deadline", lambda i: i["effective_due"]),
+                ("more downstream work", lambda i: i["downstream"]),
+                ("higher stored priority", lambda i: i["priority"]),
+                ("older update", lambda i: i["updated"]),
+            )
+            reason = next((why for why, field in criteria if field(primary) != field(other)), "stable display order")
+            lines.append(f"First of {len(ready)} ready tasks · ahead of [{other['id']}] because of {reason}.")
+            refs.extend(other["refs"])
+    queue = [(key, None)]
+    seen = {key}
+    omitted = 0
+    for node, parent in queue:
+        if parent is not None:
+            row = tasks[node]
+            group = groups[node]
+            if mode == "impact":
+                relation = "Depends on"
+                if group == "waiting" and parent == key and groups[key] == "ready":
+                    needs = [d for d in engine.dependencies(row) if groups.get(d) != "done"]
+                    if needs == [key]:
+                        relation = "Ready after"
+            else:
+                relation = "Required by"
+            line = f"{relation} [{tasks[parent]['id']}] · {group} · {titles[node]} [{row['id']}]"
+            if group == "blocked":
+                line += " — " + row["text"]
+            if group == "scheduled":
+                line += " · due " + row["due"]
+            if len(lines) >= 8 or engine.size("\n".join([*lines, line])) > BUDGET - 85:
+                omitted += 1
+                continue
+            lines.append(line)
+            refs.append(row["id"])
+        if mode == "trace" and groups[node] == "done":
+            continue
+        for child in sorted(edges[node], key=lambda k: (engine.norm(titles[k]), k)):
+            if child not in seen:
+                queue.append((child, node))
+                seen.add(child)
+    if omitted:
+        lines.append("Some branches omitted. Ask about an intermediate task.")
+    elif mode == "impact" and len(lines) == 1:
+        lines.append("No dependent tasks recorded.")
+    elif mode == "trace" and not engine.dependencies(root):
+        lines.append("No prerequisites recorded.")
+    records = {t["id"]: t for t in tasks.values()}
+    evidence = [{k: records[i][k] for k in ("id", "source", "updated", "confidence")} for i in dict.fromkeys(refs)]
+    prerequisites = [tasks[d]["id"] if d in tasks else None for d in engine.dependencies(root)]
+    return {"status": "found", "task_id": root["id"], "title": titles[key], "group": groups[key],
+            "prerequisites": prerequisites,
+            "answer": "\n".join(lines), "evidence": evidence, "omitted": omitted}

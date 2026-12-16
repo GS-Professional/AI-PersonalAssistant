@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 import assistant as api
+import dialogue
 import handoff
 import providers
 
@@ -75,6 +76,7 @@ class Session:
         self._planner = planner or local_plan
         self._classifier = classifier
         self._notes = []
+        self._new_tasks = []
         self._replace = {}
         self._resolve = set()
         self._planning = {}
@@ -132,9 +134,14 @@ class Session:
     def _daily(self, mode, page=1):
         # No cross-project IDs enter a checkpoint, follow-up cache or provider request.
         self._last = None
-        return self._read_tool(mode, page=page)
+        result = self._read_tool(mode, page=page)
+        if mode in ("today", "focus") and page == 1 and result["items"]:
+            self._last = {"daily_focus": True}
+        return result
 
     def _remember_result(self, result):
+        if result.get("mode") == "next" and result["items"] and result["items"][0]["group"] == "ready":
+            result["task_id"] = result["items"][0]["id"]
         self._last = deepcopy(result) if result["evidence"] else None
         used = {item["id"] for item in result["evidence"]}
         if used - self._read:
@@ -143,8 +150,23 @@ class Session:
         return result
 
     def ask(self, text):
+        """Read-only entry point. Natural-language edits require a trusted user turn."""
+        return self._ask(text, allow_edits=False)
+
+    def _ask(self, text, *, allow_edits):
+        previous, self._last = self._last, None
         query = engine.clean(text, maximum=500)
         require(not api.extraction.SENSITIVE.search(query), "Omit sensitive data")
+        phrase = engine.norm(query).rstrip("?!.,")
+        if phrase in ("why", "why that one", "why this task") and previous:
+            if previous.get("daily_focus"):
+                return self._daily("focus")
+            if previous.get("task_id"):
+                return self._remember_result(self._read_tool("trace", previous["task_id"]))
+        parsed = dialogue.parse(query, engine.dt.date.today().isoformat())
+        if parsed:
+            self._snapshot()
+            return self._task_turn(parsed, previous or {}, allow_edits, query)
         route = api.route(query, self.project)
         if route == "audit":
             self._last = None
@@ -161,15 +183,82 @@ class Session:
             for item in result["evidence"]:
                 item.pop("excerpt", None)
             return result
-        if engine.norm(query).rstrip("?!.,") in ("why", "what about that", "which one", "show evidence"):
+        if phrase in ("why", "what about that", "which one", "show evidence", "why that one", "why this task"):
             self._snapshot()
-            if self._last:
-                return deepcopy(self._last)
+            if previous and not previous.get("daily_focus"):
+                self._last = previous
+                return deepcopy(previous)
             return {"status": "clarify", "answer": "Which project decision or task do you mean?"}
         if route == "skip" and self.project not in re.findall(r"[\w-]+", query.casefold()):
             self._last = None
             return {"status": "skipped", "answer": "No project lookup requested.", "evidence": []}
         return self._run(query, self._planner)
+
+    def _task_turn(self, parsed, previous, allow_edits, query):
+        op, target, value = parsed
+
+        def clarify(message):
+            return {"status": "clarify", "answer": message, "evidence": []}
+
+        if op == "date":
+            return clarify("Use a calendar date (YYYY-MM-DD), today, tomorrow, a weekday or 'in N days'.")
+        if op == "clarify":
+            return clarify("Please give one explicit task request. Use /help for supported commands.")
+        if op not in ("trace", "impact"):
+            if not allow_edits:
+                return clarify("This lookup is read-only. Use a session turn to stage an edit.")
+            if (api.extraction.TENTATIVE.search(query) or api.extraction.TEMPORARY.search(query)
+                    or api.extraction.WITHDRAW.search(query) or engine.NOISE.search(query)):
+                return clarify("Please confirm one lasting task change.")
+        if op == "create":
+            require(len(self._new_tasks) < 24, "Review the new tasks first")
+            event = {"type": "task", "state": "open", "source": "user", "title": target, **value}
+            api.candidate(event)
+            description = event["text"]
+            require(len(description.split()) < 58 and engine.size(description) <= 360, "Shorten the task description")
+            if any(engine.norm(e["title"]) == engine.norm(target) for e in self._new_tasks):
+                return clarify("A new task with this name is already staged. Check /notes.")
+            existing = self._read_tool("trace", target)
+            if existing["status"] == "found" or existing.get("ambiguous"):
+                return clarify("This task already exists. Use its current ID or choose a distinct title.")
+            self._new_tasks.append(event)
+            self._pending = None
+            summary = target if description == target else f"{target} — {description}"
+            if "due" in event:
+                summary += " · due " + event["due"]
+            return {"status": "staged", "answer": f"Staged new task · {summary}\nInspect /review before saving."}
+
+        if engine.norm(target) in dialogue.PRONOUNS:
+            target = previous.get("task_id")
+            if not target:
+                return clarify("Which task? Give the exact primary-project title or current ID.")
+        result = self._read_tool("impact" if op == "impact" else "trace", target)
+        if result["status"] != "found":
+            return result
+        if op in ("trace", "impact"):
+            return self._remember_result(result)
+        if result["group"] in ("review", "done"):
+            return clarify("Review the task state in /plan before changing it.")
+        key = result["task_id"]
+        if op == "depends":
+            if engine.norm(value) in dialogue.PRONOUNS:
+                value = previous.get("task_id")
+                if not value:
+                    return clarify("Which prerequisite? Give the exact task title or current ID.")
+            dependency = self._read_tool("trace", value)
+            if dependency["status"] != "found":
+                return dependency
+            if dependency["group"] == "review":
+                return clarify("Verify the prerequisite in /plan before using it.")
+            existing = self._planning.get(key, {}).get("depends_on", result["prerequisites"])
+            require(None not in existing, "Review unavailable prerequisites first")
+            ids = list(dict.fromkeys([*existing, dependency["task_id"]]))
+            value = " ".join(ids)
+        edit = self._stage_plan("/" + op, key + (" " + value if value else ""))
+        self._last = deepcopy(result)
+        edit["answer"] = (f"Staged · {result['title']} [{key}] · {op} {value or ''}".rstrip()
+                          + "\nInspect /review before saving.")
+        return edit
 
     def _run(self, query, planner):
         self._snapshot()
@@ -207,6 +296,7 @@ class Session:
 
     def note(self, text, *, replaces=None):
         """Only explicitly selected user notes are staged. Never retain chat traffic."""
+        self._last = None
         require(isinstance(text, str), "Expected a note")
         if api.extraction.WITHDRAW.search(text):
             return self.discard()
@@ -226,13 +316,16 @@ class Session:
 
     def _state(self):
         return (self.revision, deepcopy(self._notes), self._resolve.copy(), self._replace.copy(),
-                self._read.copy(), deepcopy(self._planning), deepcopy(self._goals), deepcopy(self._maintenance))
+                self._read.copy(), deepcopy(self._planning), deepcopy(self._goals), deepcopy(self._maintenance),
+                deepcopy(self._new_tasks))
 
     @property
     def unsaved(self):
-        return len(self._notes) + len(self._resolve) + len(self._planning) + len(self._goals) + len(self._maintenance)
+        return sum(map(len, (self._notes, self._new_tasks, self._resolve, self._planning, self._goals, self._maintenance)))
 
     def discard(self):
+        self._last = None
+        self._new_tasks.clear()
         self._notes.clear()
         self._planning.clear()
         self._goals.clear()
@@ -243,6 +336,7 @@ class Session:
         return {"status": "discarded", "count": 0}
 
     def review(self):
+        self._last = None
         self._pending = None
         staged = self._state()
         scope = {"project": self.project, "context": self.context, "revision": self.revision}
@@ -252,8 +346,8 @@ class Session:
         require(staged == self._state(), "Session changed during classification. Review again.")
         if result["status"] == "proposed":
             proposal = result["proposal"]
-        elif self._resolve or self._planning or self._goals or self._maintenance:
-            summary = (f"Reviewed {self.project} work." if self._resolve or self._planning or self._maintenance
+        elif self._resolve or self._planning or self._goals or self._maintenance or self._new_tasks:
+            summary = (f"Reviewed {self.project} work." if self._resolve or self._planning or self._maintenance or self._new_tasks
                        else "Reviewed personal goals.")
             proposal = {**scope, "events": [], "summary": summary}
         else:
@@ -264,6 +358,7 @@ class Session:
                        if item["source_ref"].startswith(f"t{number}.") and item["type"] != "question"]
             require(len(matches) == 1, "Replacement needs a single, unambiguous claim")
             matches[0]["replaces"] = key
+        proposal["events"].extend(deepcopy(self._new_tasks))
         proposal["resolve"] = sorted(self._resolve)
         if self._goals:
             proposal["goals"] = deepcopy(self._goals)
@@ -341,6 +436,8 @@ class Session:
         command, _, argument = line.strip().partition(" ")
         command = command.lower()
         phrase = engine.norm(line)
+        if command.startswith("/") or phrase in ("load memory", "save memory"):
+            self._last = None
         if command == "/local":
             self._planner = local_plan
             self._classifier = None
@@ -353,6 +450,14 @@ class Session:
             require(result["revision"] == self.revision, "Memory changed. Reload and review again.")
             self._last = None
             return result
+        if command in ("/trace", "/impact"):
+            result = self._read_tool(command[1:], engine.clean(argument))
+            return self._remember_result(result)
+        if command == "/undo-task":
+            require(not argument and self._new_tasks, "No new task to undo")
+            self._new_tasks.pop()
+            self._pending = None
+            return {"status": "staged", "new_tasks": deepcopy(self._new_tasks)}
         if command in ("/audit", "/related"):
             fields = argument.split()
             target = ""
@@ -436,6 +541,7 @@ class Session:
             return {"status": "staged", "count": len(self._notes)}
         if command == "/notes":
             return {"status": "staged", "notes": [n["text"] for n in self._notes],
+                    "new_tasks": deepcopy(self._new_tasks),
                     "replacements": self._replace.copy(), "resolve": sorted(self._resolve),
                     "planning": deepcopy(list(self._planning.values())), "goals": deepcopy(self._goals),
                     "maintenance": deepcopy(self._maintenance)}
@@ -458,7 +564,7 @@ class Session:
                                  else {"action": "lookup", "mode": "search", "query": query})
             return self._run(command[1:], local_plan)
         require(not command.startswith("/"), "Unknown session command. Use /help.")
-        return self.ask(line)
+        return self._ask(line, allow_edits=True)
 
 
 HELP = """Ask a project question or use /resume, /tasks, /questions, /search TERMS,
@@ -468,6 +574,9 @@ HELP = """Ask a project question or use /resume, /tasks, /questions, /search TER
  /keep KEEP_ID ARCHIVE_ID stages a choice for a flagged pair.
  /stale ID and /verify ID stage fact reviews. /undo-check cancels the last one.
  /plan [PAGE] lists unfinished work. /next suggests a ready task.
+ /trace TITLE and /impact TITLE explain prerequisites and downstream tasks.
+ /focus explains a local recommendation across selected projects.
+ Add task TITLE: DETAIL or mark TITLE done. /undo-task removes the last staged new task.
  /today, /overview, /attention and /goals read selected projects locally.
  /week lists dates over the next seven days. /followups lists checks due now.
  /due ID YYYY-MM-DD sets a deadline. Use none to clear it.
@@ -530,7 +639,8 @@ def main():
         # terminal show answers first, escaping non-printable record content.
         if interactive and "answer" in data:
             print("".join(c if c.isprintable() or c == "\n" else ascii(c)[1:-1] for c in data["answer"]))
-            if data.get("omitted") and data.get("mode") not in ("plan", "next", "audit", "related", "handoff", *api.daily.MODES):
+            if data.get("omitted") and data.get("mode") not in ("plan", "next", "audit", "related", "handoff",
+                                                                "trace", "impact", *api.daily.MODES):
                 print("Additional matches omitted. Try a narrower lookup.")
         elif interactive and "help" in data:
             print(data["help"])

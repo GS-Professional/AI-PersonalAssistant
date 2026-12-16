@@ -18,6 +18,7 @@ This session can review Atlas edits and work-context goals. It can read Boreal i
 | Command | Result |
 | --- | --- |
 | `/today` or “Plan my day” | Up to three ready tasks, with project names, reasons and supporting block IDs. |
+| `/focus` or “What should I focus on?” | Explain the top recommendation and the factor that put it ahead of the next ready task. |
 | `/followups` or “What should I follow up on?” | One-time checks due today or overdue, earliest first. Includes blocked work. |
 | `/week` or “Plan my week” | Overdue dates and the next seven calendar days including today, covering project deadlines, follow-ups and personal goal targets. |
 | `/attention` or “What needs attention?” | Overdue work, deadlines today, blockers, uncertain records, saved next actions, old tasks and unresolved question counts. |
@@ -54,7 +55,7 @@ Use current IDs from `/plan` or `/goals`. Each operation is staged in memory. In
 | `/undo-goal` | Remove the last staged goal edit. |
 | `/unplan ID` | Cancel pending task settings for that ID, including a staged due date. |
 
-A one-time task keeps its due date across state changes. Confirmed completion removes the task from the daily views. Reopening it restores its previous date until explicitly changed. Dates have no time of day. Relative dates such as “tomorrow” are rejected.
+A one-time task keeps its due date across state changes. Confirmed completion removes the task from the daily views. Reopening it restores its previous date until explicitly changed. Dates have no time of day. The slash commands use ISO dates. [English task requests](dialogue.md) resolve relative dates when staged.
 
 Use `/goal` for a personal objective. A project statement like `/note Our goal is offline support.` still belongs to the project's shared record. Personal objectives live in the selected context's optional `GOALS.md`, separate from the startup SOUL and index. The session never passes goal edits or daily views to a provider. Ordinary questions and notes still follow the [provider permissions](providers.md) you selected. Keep sensitive information out of those inputs.
 
@@ -108,7 +109,7 @@ python3 assistant.py --root "$VAULT" --project atlas --context work today --incl
 python3 assistant.py --root "$VAULT" --project atlas --context work attention --include-project boreal --page 1
 ```
 
-A Python host can construct `Session(root, "atlas", "work", include_projects=["boreal"])`. Only the six daily views use this additional scope. Normal retrieval, model tools, task settings, question resolution and read IDs remain bound to the primary project.
+A Python host can construct `Session(root, "atlas", "work", include_projects=["boreal"])`. Only the seven daily views use this additional scope. Normal retrieval, model tools, task settings, question resolution and read IDs remain bound to the primary project.
 
 For [structured checkpoints](assistant.md#review-a-session-checkpoint), include these optional fields alongside the required revision, project, context, summary and events. The example IDs are fictional.
 

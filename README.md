@@ -29,6 +29,8 @@ Ask “What is blocked and why did we choose CSV?” The local planner can look 
 
 [Walk through a temporary project](docs/session.md#try-a-fictional-handoff) · [See the session tests](tests/test_agent.py)
 
+**Ask about work by name.** Try “What is blocking Release?” or “What would finishing Fixtures unblock?” Then say “Follow up on it tomorrow” to stage a change. Use `/focus` to compare the two highest-ranked ready tasks across selected projects. [See a complete conversation](docs/dialogue.md#try-a-release-plan).
+
 **What should I work on next?** If a high-priority release needs a parser and the parser needs sample files, `/next` can recommend collecting the samples first. It explains the dependency and cites the saved records. Use `/plan` to see what can start, what is waiting and which tasks need clarification. [Try the planning example](docs/planning.md#example-handoff).
 
 **Plan my day.** Use `/today` for up to three ready tasks across selected projects. Use `/attention` for upcoming work due today, missed dates and blockers. A session can read additional projects with `--include-project` while keeping edits in its primary project and selected goal context. [See a two-project example](docs/daily.md#how-the-shortlist-works).
@@ -95,6 +97,7 @@ python3 -m unittest discover -s tests -v
 | Project planning | Local task ranking, prerequisites, blocked work, unfinished counts and reviewed settings | Implemented, synthetic checks only |
 | Daily planning | Cross-project shortlist, task deadlines, context-specific goals and attention checks | Implemented, synthetic checks only |
 | Commitments | Follow-ups, recurring tasks, seven-day agenda, measurable goal progress and target dates | Implemented, synthetic checks only |
+| Task dialogue | English task requests, contextual references, prerequisite and impact traces, personalized focus recommendations | Implemented, synthetic checks only |
 | Memory review | Conflict and duplicate checks, related records, reviewed archival, freshness and cold recall checks | Implemented, synthetic checks only |
 | Model adapters | OpenAI, Anthropic, Gemini, Z.ai, DeepSeek, Ollama and compatible Chat Completions endpoints | Implemented, synthetic checks only |
 | Agent portability | Project instructions, revision-bound Markdown handoffs, reviewed return packets and local MCP tools | Implemented, synthetic checks only |

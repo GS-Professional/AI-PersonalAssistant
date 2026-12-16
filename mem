@@ -447,6 +447,10 @@ class Memory:
                  created=self.date, updated=self.date, last_read=self.date, status="active")
         if data.get("source_ref"):
             b["source_ref"] = data["source_ref"]
+        if "due" in data:
+            require(old is None and task_state(b) == "open" and valid_date(data["due"]),
+                    "Initial deadline requires a new open task")
+            b["due"] = data["due"]
         if kind == "goal" and data.get("goal_project"):
             b["goal_project"] = slug(data["goal_project"])
         if old:
@@ -834,8 +838,9 @@ def prepare_batch(mem, data):
     dropped = []
     for action in data["actions"]:
         options(action, ("line", "op"), ("line", "op", "id", "text", "title", "source", "source_ref",
-                                         "about", "kind", "group", "confidence"))
+                                         "about", "kind", "group", "confidence", "due"))
         i, op = action["line"], action["op"]
+        require("due" not in action or op == "add", "Initial deadline requires a new task")
         require(type(i) is int and 1 <= i <= len(notes) and i not in handled, "Invalid or repeated inbox line")
         handled.add(i)
         if op == "ask":

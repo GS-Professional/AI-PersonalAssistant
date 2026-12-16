@@ -4,7 +4,7 @@ from datetime import date, timedelta
 import planning
 
 
-MODES = ("today", "overview", "attention", "goals", "followups", "week")
+MODES = ("today", "overview", "attention", "goals", "followups", "week", "focus")
 
 
 def count(n, noun):
@@ -123,7 +123,39 @@ def agenda(engine, projects, goals, mode, page, today):
     alerts.sort(key=lambda a: (a[0], a[1], a[2]["project"] or "", a[2].get("id", "")))
     for collection in (checks, calendar):
         collection.sort(key=lambda e: (e["date"], e["project"] or "", e["id"]))
-    if mode == "today":
+    if mode == "focus":
+        heading = f"{today} · {count(len(ready), 'ready task')} across selected projects."
+        entries = []
+        if not ready:
+            heading += " No ready task recorded. Check /attention or /plan."
+        else:
+            top = ready[0]
+            lines = [f"Focus on {top['project']} · {top['line']}"]
+            refs = list(top["refs"])
+            if len(ready) == 1:
+                lines.append("This is the only ready task.")
+            else:
+                other = ready[1]
+                # Explain the first actual difference in the same ordering used for /today.
+                reasons = ("work due today or overdue", "earlier urgent deadline", "higher effective priority",
+                           "earlier upcoming deadline", "a personal goal linked to this project",
+                           "more downstream work", "higher stored priority", "older update",
+                           "project name order", "title order", "stable ID order")
+                criterion = next(reason for reason, a, b in zip(reasons, rank(top), rank(other)) if a != b)
+                comparison = (f"Ranked ahead of {other['project']} · {other['title']} [{other['id']}]"
+                              f" because of {criterion}.")
+                if engine.size(lines[0] + comparison) <= planning.BUDGET - 245:
+                    lines.append(comparison)
+                    refs.extend(other["refs"])
+                else:
+                    lines.append(f"Deciding factor · {criterion}.")
+            goal = linked.get(top["project"])
+            if goal:
+                detail = f"Linked goal · {cited[goal]['text']} [{goal}]"
+                if engine.size("\n".join([*lines, detail])) <= planning.BUDGET - 200:
+                    lines.append(detail)
+            entries.append({**top, "line": "\n".join(lines), "refs": list(dict.fromkeys(refs))})
+    elif mode == "today":
         entries = []
         for pos, item in enumerate(ready[:3], 1):
             due = item["effective_due"]

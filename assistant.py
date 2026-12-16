@@ -42,6 +42,9 @@ def route(question, project=None):
         return "audit"
     if q in {"plan my day", "what should i work on today", "what should i do today", "today's plan"}:
         return "today"
+    if q in {"what should i focus on", "what should i focus on today", "pick one task for me",
+             "recommend a task", "what should i tackle first"}:
+        return "focus"
     if q in {"what needs my attention", "what needs attention", "show my commitments"}:
         return "attention"
     if q in {"show my follow-ups", "show my followups", "what needs follow-up", "what should i follow up on"}:
@@ -103,7 +106,7 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
     path = engine.subject("projects/" + engine.slug(project))
     profile = engine.soul(context)
     require(mode in {"auto", "resume", "tasks", "plan", "next", "search", "preferences", "history", "skip", "questions",
-                     "audit", "related", *daily.MODES},
+                     "audit", "related", "trace", "impact", *daily.MODES},
             "Unknown mode")
     if mode == "auto":
         mode = route(question, project)
@@ -119,7 +122,7 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
         revision = engine.head(root)
         if mode in daily.MODES:
             names = daily.scope(engine, project, include_projects)
-            goals = local_rows(root, engine.goals(context)) if mode in ("goals", "today", "attention", "week") else []
+            goals = local_rows(root, engine.goals(context)) if mode in ("goals", "today", "attention", "week", "focus") else []
             projects = {name: ([], 0) for name in names}
             if mode != "goals":
                 notes = [line for line in engine.read(root, "inbox.md").splitlines()[1:] if line]
@@ -135,6 +138,9 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
                     "status": "found" if pending else "not_stored", "questions": pending}
         name = profile if mode == "preferences" else path
         rows = local_rows(root, name)
+        if mode in ("trace", "impact"):
+            result = planning.trace(engine, rows, engine.clean(question), mode)
+            return {**result, "mode": mode, "revision": revision, "project": project, "context": context}
         if mode in ("audit", "related"):
             questions = 0
             if mode == "audit":
@@ -219,8 +225,11 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
 def candidate(event):
     """Validate host assertions. A suggestion or a temporary turn is never evidence."""
     engine.options(event, ("type", "source", "text"),
-                   ("type", "source", "text", "title", "state", "replaces", "source_ref", "confidence"))
+                   ("type", "source", "text", "title", "state", "replaces", "source_ref", "confidence", "due"))
     category = event["type"]
+    if "due" in event:
+        require(category == "task" and event.get("state") == "open" and "replaces" not in event
+                and engine.valid_date(event["due"]), "An initial deadline requires a new open task and ISO date")
     require(category in (*SLOTS, "task", "decision", "fact", "question", "temporary"), "Unknown event type")
     require(event["source"] in engine.SOURCES, "Invalid source")
     text = engine.clean(event["text"])
@@ -243,6 +252,8 @@ def candidate(event):
         require("state" not in event, "Only tasks have state")
     value = {"kind": "decision" if category == "decision" else "fact", "title": title, "text": text,
              "source": event["source"], "confidence": event.get("confidence", "medium")}
+    if "due" in event:
+        value["due"] = event["due"]
     if event.get("source_ref"):
         value["source_ref"] = engine.clean(event["source_ref"])
     if event["source"] == "document":
@@ -379,6 +390,8 @@ def build_plan(memory, project, payload):
                         "Replacement must match the original topic and kind")
                 require(not duplicate or duplicate["id"] == replace, "Another claim already has this text")
             if duplicate and not (matches and duplicate not in matches):
+                require("due" not in item or item["due"] == duplicate.get("due"),
+                        "Edit the existing task deadline by ID")
                 report.append({"event": index, "action": "unchanged", "id": duplicate["id"]})
                 continue
             for row in known.values():
@@ -395,6 +408,7 @@ def build_plan(memory, project, payload):
                 action = {"op": "add", "group": "projects", "about": project, **item}
 
         if action["op"] == "ask":
+            require("due" not in item, "Resolve the conflicting task before assigning a deadline")
             note = f"{project} / {item.get('title', 'Question')} — {item['text']}"
             engine.clean(note, maximum=700)
             question = note.split(" / ", 1)[1]
@@ -550,6 +564,8 @@ def main():
     links = commands.add_parser("related")
     links.add_argument("id")
     links.add_argument("--page", type=int, default=1)
+    for op in ("trace", "impact"):
+        commands.add_parser(op).add_argument("id", help="Exact task title or current ID")
     for mode in daily.MODES:
         view = commands.add_parser(mode)
         view.add_argument("--include-project", action="append", default=[])
