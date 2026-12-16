@@ -35,6 +35,8 @@ Try staging `/note Parser tests are done.` and inspecting `/review`. The preview
 | A project question | Choose relevant lookups, then return cited excerpts. A self-contained request can skip memory entirely. |
 | `/resume` or `continue` | Present the current project handoff. The slash command always stays local. Natural language can invoke an enabled planner. |
 | `/tasks` | Show current open tasks, blockers and next actions. |
+| `/plan [PAGE]`, `/next` | [Rank saved work](planning.md) or suggest one ready task using local rules. |
+| `/priority ID high`, `/depends ID A B`, `/unplan ID` | Stage a priority, set the full prerequisite list or cancel staged settings for one task. |
 | `/search exports` | Force a local keyword lookup within the project. |
 | `/history CSV` | Look up inactive project records locally. |
 | `/preferences` | Read the selected profile's preferences locally. |
@@ -47,7 +49,7 @@ Try staging `/note Parser tests are done.` and inspecting `/review`. The preview
 | `/review` or `save memory` | Prepare a preview including changes, conflicts, skipped notes and read IDs. |
 | `/save` | In an interactive terminal, ask for approval of the current preview. |
 | `/local` | Disable model callbacks until exit. Keep staged notes, clear the last result and require a fresh review. |
-| `/reload` or `load memory` | Refresh the pinned revision. Retain notes and clear old edit targets, question numbers, read IDs and approvals. |
+| `/reload` or `load memory` | Refresh the pinned revision. Retain notes and clear old edit targets, staged task settings, question numbers, read IDs and approvals. |
 | `/quit` | Exit without saving. |
 
 For example, suppose question 2 asks whether TSV should replace CSV, whose active ID is `m_k3f9qa`. Once the user confirms that decision, stage both changes together.

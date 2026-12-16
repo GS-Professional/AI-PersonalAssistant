@@ -14,7 +14,7 @@ Use a disposable project with fictional data for initial checks. A provider can 
 
 A planner may ask for a general project handoff, so assume it can see any active record in the selected project. Context selects a SOUL variant. It does **not** partition project records. The client omits the profile, global index, history files, folder path, Git revision, prior turns and approval information from the model packets. Text you include in a question, note or project record can still disclose those details.
 
-Use `/resume`, `/tasks`, `/search TERMS`, `/preferences`, `/questions` and `/history TERMS` for local reads. Staging a note makes no request. Run `/local` **before** discussing private material or reviewing private notes. It disconnects both callbacks for this session, preserves staged edits and invalidates the current preview. It cannot retract earlier requests.
+Use `/resume`, `/tasks`, `/plan`, `/next`, `/search TERMS`, `/preferences`, `/questions` and `/history TERMS` for local reads. Staging a note makes no request. Run `/local` **before** discussing private material or reviewing private notes. It disconnects both callbacks for this session, preserves staged edits and invalidates the current preview. It cannot retract earlier requests.
 
 ## Start a session
 

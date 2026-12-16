@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import datetime as dt
 import fcntl
+from graphlib import CycleError, TopologicalSorter
 import json
 import os
 from pathlib import Path
@@ -21,7 +22,10 @@ SOURCES = ("user", "ai-suggested", "document")
 LEVELS = ("high", "medium", "low")
 GROUPS = ("people", "projects", "knowledge", "workflows", "sessions")
 REQUIRED = "id kind about source confidence created updated last_read status".split()
-EXTRA = "supersedes superseded_by source_ref reason".split()
+PLAN_FIELDS = ("task_id", "priority", "depends_on")
+EXTRA = "supersedes superseded_by source_ref reason".split() + list(PLAN_FIELDS)
+TASK = re.compile(r"^Task \[(open|blocked|done)\] (.+)$")
+PRIORITIES = ("high", "normal", "low")
 ID = r"m_[a-z0-9]{6}"
 SECRET = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:\bsk-|gh[pousr]_|github_pat_)[\w-]{12,}"
@@ -169,6 +173,35 @@ def encode(b):
     return "## " + b["title"] + "\n\n" + b["text"] + "\n\n<!-- " + "\n".join(lines) + "\n-->\n"
 
 
+def task_state(row):
+    match = TASK.fullmatch(row["title"])
+    return match[1] if match and row["kind"] == "fact" else None
+
+
+def task_key(row):
+    # A task keeps the ID it had when first linked, across state transitions.
+    return row.get("task_id", row["id"])
+
+
+def dependencies(row):
+    return row.get("depends_on", "").split()
+
+
+def task_graph(rows):
+    """Return current tasks and a prerequisite-first order within one project."""
+    tasks = {}
+    for row in rows:
+        if active(row) and task_state(row):
+            key = task_key(row)
+            require(key not in tasks, "Multiple current records for one task")
+            tasks[key] = row
+    graph = {key: [dep for dep in dependencies(row) if dep in tasks] for key, row in tasks.items()}
+    try:
+        return tasks, list(TopologicalSorter(graph).static_order())
+    except CycleError:
+        raise Refusal("Circular task dependencies. Review the prerequisites.") from None
+
+
 def validate(b, name):
     require(all(b.get(k) for k in REQUIRED), f"{name} missing metadata")
     require(set(b) <= set(REQUIRED + EXTRA + ["title", "text"]), f"{name} unknown field")
@@ -192,6 +225,14 @@ def validate(b, name):
     for key in EXTRA:
         if key in b:
             clean(b[key])
+    if any(k in b for k in PLAN_FIELDS):
+        require(name.removeprefix("archive/").startswith("projects/") and task_state(b),
+                "Planning fields require a project task")
+        require(re.fullmatch(ID, task_key(b)) and b.get("priority", "normal") in PRIORITIES,
+                "Invalid task ID or priority")
+        deps = dependencies(b)
+        require(len(deps) <= 8 and len(set(deps)) == len(deps) and task_key(b) not in deps and
+                all(re.fullmatch(ID, d) for d in deps), "Invalid task dependencies")
     require(b["source"] != "document" or b.get("source_ref"), "Document requires source_ref")
     require(size(encode(b)) <= 850, f"{name} exceeds single-block history budget")
     require(not SECRET.search(encode(b)), f"{name} possible credential")
@@ -340,6 +381,10 @@ class Memory:
             require(b["source"] != "ai-suggested" and active(old), "A proposal cannot replace a fact")
             require(norm(old["text"]) != norm(text), "Identical replacement")
             b["supersedes"] = old["id"]
+            if (group == "projects" and task_state(old) and task_state(b)
+                    and norm(TASK.fullmatch(old["title"])[2]) == norm(TASK.fullmatch(b["title"])[2])):
+                b.update({k: old[k] for k in PLAN_FIELDS if k in old})
+                b["task_id"] = task_key(old)
             old.update(status="superseded", superseded_by=key, updated=self.date)
         self.append(name, b)
         return key
@@ -376,7 +421,7 @@ class Memory:
             patch = {k: data[k] for k in ("text", "title", "confidence", "source_ref") if data.get(k)}
             require(any(v != b.get(k) for k, v in patch.items()), "No changed fields")
             require(not NOISE.search(patch.get("text", "")), "Skip transient assistant activity")
-            if "text" in patch and "title" not in patch:
+            if "text" in patch and "title" not in patch and not (name.startswith("projects/") and task_state(b)):
                 patch["title"] = short_title(patch["text"])
             b.update(patch, updated=self.date)
         else:
@@ -391,11 +436,67 @@ class Memory:
         b.update(status="archived", reason=clean(reason), updated=self.date)
         self.append("archive/" + name, b)
 
+    def plan_tasks(self, path, edits):
+        """Apply reviewed metadata edits in memory. Only current IDs enter from the host."""
+        require(isinstance(edits, list) and len(edits) <= 24, "Expected up to 24 task edits")
+        if not edits:
+            return []
+        require(path.startswith("projects/"), "Expected a project")
+        tasks, _ = task_graph(self.rows.get(path, []))
+        current = {b["id"]: b for b in tasks.values()}
+        seen, report = set(), []
+
+        def settings(b):
+            refs = [{"id": tasks[d]["id"], "title": tasks[d]["title"]} if d in tasks
+                    else {"unavailable": d} for d in dependencies(b)]
+            return {"priority": b.get("priority", "normal"), "depends_on": refs}
+
+        for edit in edits:
+            options(edit, ("id",), ("id", "priority", "depends_on"))
+            key = edit["id"]
+            require(isinstance(key, str) and key in current and key not in seen and len(edit) > 1,
+                    "Expected a unique current task ID in this project")
+            seen.add(key)
+            b = current[key]
+            before = settings(b)
+            if "priority" in edit:
+                require(edit["priority"] in PRIORITIES, "Expected high, normal or low")
+                if edit["priority"] != before["priority"]:
+                    b["priority"] = edit["priority"]
+            if "depends_on" in edit:
+                deps = edit["depends_on"]
+                require(isinstance(deps, list) and len(deps) <= 8 and
+                        all(isinstance(d, str) and d in current and d != key for d in deps)
+                        and len(set(deps)) == len(deps), "Expected distinct prerequisites in this project")
+                if deps:
+                    b["depends_on"] = " ".join(task_key(current[d]) for d in deps)
+                else:
+                    b.pop("depends_on", None)
+            after = settings(b)
+            if before != after:
+                b["updated"] = self.date
+                self.touched.add(path)
+                report.append({"action": "plan", "id": key, "title": b["title"], "before": before, "after": after})
+            else:
+                report.append({"action": "unchanged", "id": key})
+        task_graph(self.rows[path])
+        return report
+
     def check(self):
         for name, rows in self.rows.items():
             seen = {}
             for b in rows:
                 validate(b, name)
+                project = name.removeprefix("archive/")
+                if "task_id" in b:
+                    prev = self.by_id.get(b.get("supersedes"))
+                    require(prev and task_state(prev[1]) and task_key(prev[1]) == b["task_id"],
+                            "Broken task lineage")
+                for dep in dependencies(b):
+                    target = self.by_id.get(dep)
+                    require(target and target[0].removeprefix("archive/") == project
+                            and task_state(target[1]) and task_key(target[1]) == dep,
+                            "Broken project prerequisite")
                 for edge, back in (("supersedes", "superseded_by"), ("superseded_by", "supersedes")):
                     if edge in b:
                         target = self.by_id.get(b[edge])
@@ -418,6 +519,8 @@ class Memory:
                     seen[value] = b["id"]
             if name.endswith("SOUL.md") and not name.startswith("archive/"):
                 require(size(visible(rows)) <= 400, f"{name} exceeds core budget")
+            if name.startswith("projects/"):
+                task_graph(rows)
 
     def maintenance(self):
         actions = {}
@@ -467,8 +570,10 @@ class Memory:
                 continue
             rows = [b for b in self.rows[name] if active(b)]
             if rows:
+                unfinished = sum(task_state(b) in ("open", "blocked") for b in rows) if name.startswith("projects/") else 0
+                hint = f" | {unfinished} unfinished" if unfinished else ""
                 entries.append((max(b["updated"] for b in rows),
-                                f"{name} {len(rows)} {size(visible(rows))} {max(b['updated'] for b in rows)}"))
+                                f"{name} {len(rows)} {size(visible(rows))} {max(b['updated'] for b in rows)}{hint}"))
         lines.append("## File / blocks / bytes / updated")
         for i, (_, line) in enumerate(sorted(entries, reverse=True)):
             if not full and size("\n".join(lines + [line]) + "\n") > 365:

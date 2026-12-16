@@ -19,6 +19,8 @@ python3 assistant.py --root "$VAULT" --project atlas --context work questions
 | --- | --- |
 | `resume` | Goal, progress, blockers, next action, tasks and decisions. The most useful current items appear first. |
 | `tasks` | Open and blocked tasks plus current blocker and next-action records. Completed tasks remain available in resume. |
+| `plan --page 1` | [Rank unfinished tasks](planning.md) using confirmed priority and dependency settings. |
+| `next` | Recommend a ready task with supporting IDs, or explain why none is ready. |
 | `questions` | Numbered unresolved inbox items explicitly tagged for this project. No other inbox text is returned. |
 | `preferences` | Active preferences in the chosen SOUL. Subject files are shared between contexts. |
 | `ask QUESTION` | A small English rule set selects a lookup or skips memory. Use an explicit mode if the wording is ambiguous. |
@@ -78,6 +80,7 @@ A successful save returns the committed revision, new session ID, changed block 
 - A proposed change to a matching title without the active ID becomes a question. An explicit replacement creates a linked successor. Exact normalized body duplicates are skipped. Different wording can still hide a conflict, so the host checks existing evidence first.
 - A `question` remains in the inbox. To close an item, include its current line number in the optional top-level `resolve` list and include the answer as a separate event when useful. Only this project's tagged questions can be closed. The preview shows each removal.
 - The optional top-level `read` list marks active project IDs used during the session. Replaced IDs are excluded. Other projects' IDs are refused.
+- A top-level [planning list](planning.md#host-interface) stages priority and prerequisite changes on existing project tasks. The preview includes the previous and proposed settings.
 - `source` must be `user`, `document` with a `source_ref`, or `ai-suggested`. Suggestions, temporary events and recognized operating noise are skipped. The host is responsible for accurate attribution and for filtering sensitive information, including the summary.
 - The optional confidence level is `low`, `medium` or `high`. The default is medium. Use low for uncertain evidence.
 

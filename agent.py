@@ -75,6 +75,7 @@ class Session:
         self._notes = []
         self._replace = {}
         self._resolve = set()
+        self._planning = {}
         self._read = set()
         self._pending = None
         self._last = None
@@ -103,25 +104,36 @@ class Session:
     def reload(self):
         opening = self._snapshot(refresh=True)
         self.revision = opening["revision"]
-        if self._resolve or self._replace:
+        if self._resolve or self._replace or self._planning:
             opening["notice"] = "Check record IDs and question numbers again. Explicit edit targets cleared."
         self._read.clear()
         # Inbox line numbers and explicit targets belong to the old revision.
         self._resolve.clear()
+        self._planning.clear()
         self._replace.clear()
         self._pending = self._last = None
         self.opening = deepcopy(opening)
         return opening
 
-    def _read_tool(self, mode, query=""):
-        result = api.answer(*self._scope, query, mode, include_excerpts=True)
+    def _read_tool(self, mode, query="", page=1):
+        result = api.answer(*self._scope, query, mode, include_excerpts=True, page=page)
         require(result["revision"] == self.revision, "Memory changed. Reload and review again.")
+        return result
+
+    def _remember_result(self, result):
+        self._last = deepcopy(result) if result["evidence"] else None
+        used = {item["id"] for item in result["evidence"]}
+        if used - self._read:
+            self._pending = None
+        self._read.update(used)
         return result
 
     def ask(self, text):
         query = engine.clean(text, maximum=500)
         require(not api.extraction.SENSITIVE.search(query), "Omit sensitive data")
-        route = api.route(query)
+        route = api.route(query, self.project)
+        if route in ("plan", "next"):
+            return self._remember_result(self._read_tool(route))
         if route in ("history", "preferences"):
             # The planner has no history or profile capability. These requests
             # are handled locally and never added to a later model packet.
@@ -153,12 +165,7 @@ class Session:
             if decision.get("action") == "answer":
                 engine.options(decision, ("action", "ids"), ("action", "ids"))
                 result = select(records, decision["ids"], observations, self.revision)
-                self._last = deepcopy(result) if result["evidence"] else None
-                used = {item["id"] for item in result["evidence"]}
-                if used - self._read:
-                    self._pending = None
-                self._read.update(used)
-                return result
+                return self._remember_result(result)
             require(step < MAX_LOOKUPS, "Lookup limit reached")
             mode = decision.get("mode")
             require(decision.get("action") == "lookup" and mode in TOOLS, "Unsupported planner action")
@@ -199,10 +206,16 @@ class Session:
         return {"status": "staged", "count": len(self._notes)}
 
     def _state(self):
-        return (self.revision, deepcopy(self._notes), self._resolve.copy(), self._replace.copy(), self._read.copy())
+        return (self.revision, deepcopy(self._notes), self._resolve.copy(), self._replace.copy(),
+                self._read.copy(), deepcopy(self._planning))
+
+    @property
+    def unsaved(self):
+        return len(self._notes) + len(self._resolve) + len(self._planning)
 
     def discard(self):
         self._notes.clear()
+        self._planning.clear()
         self._resolve.clear()
         self._replace.clear()
         self._pending = None
@@ -218,8 +231,8 @@ class Session:
         require(staged == self._state(), "Session changed during classification. Review again.")
         if result["status"] == "proposed":
             proposal = result["proposal"]
-        elif self._resolve:
-            proposal = {**scope, "events": [], "summary": f"Resolved {self.project} questions."}
+        elif self._resolve or self._planning:
+            proposal = {**scope, "events": [], "summary": f"Reviewed {self.project} work."}
         else:
             return result
         # Link a correction to its original turn, even if other notes were filtered.
@@ -229,6 +242,9 @@ class Session:
             require(len(matches) == 1, "Replacement needs a single, unambiguous claim")
             matches[0]["replaces"] = key
         proposal["resolve"] = sorted(self._resolve)
+        if self._planning:
+            proposal["planning"] = deepcopy(list(self._planning.values()))
+            proposal["summary"] += " Reviewed task planning."
         proposal["read"] = sorted(self._read)
         checked = api.checkpoint(*self._scope, proposal)
         if all(c["action"] in ("skip", "unchanged", "already_pending") for c in checked["changes"]):
@@ -245,7 +261,7 @@ class Session:
         require(review.pop("digest") == digest, "Preview expired. Review again.")
         staged = self._state()
         if approve(deepcopy(review)) is not True:
-            return {"status": "cancelled", "staged": len(self._notes)}
+            return {"status": "cancelled", "staged": self.unsaved}
         require(staged == self._state(), "Session changed during approval. Review again.")
         saved = api.checkpoint(*self._scope, proposal, approval=digest)
         self.discard()
@@ -253,6 +269,31 @@ class Session:
         self._last = None
         self.revision = saved["revision"]
         return saved
+
+    def _stage_plan(self, command, argument):
+        fields = argument.split()
+        require(fields and re.fullmatch(engine.ID, fields[0]), "Supply the current task ID")
+        key, *values = fields
+        self._snapshot()
+        if command == "/unplan":
+            require(not values and key in self._planning, "Use /unplan ID for a staged task edit")
+            del self._planning[key]
+        else:
+            require(key in self._planning or len(self._planning) < 24, "Review the current task edits first")
+            edit = self._planning.get(key, {"id": key})
+            if command == "/priority":
+                require(len(values) == 1 and values[0] in engine.PRIORITIES, "Use /priority ID high|normal|low")
+                edit["priority"] = values[0]
+            else:
+                if values == ["none"]:
+                    values = []
+                else:
+                    require(0 < len(values) <= 8 and len(set(values)) == len(values) and key not in values
+                            and all(re.fullmatch(engine.ID, v) for v in values), "Use /depends ID ID... or /depends ID none")
+                edit["depends_on"] = values
+            self._planning[key] = edit
+        self._pending = None
+        return {"status": "staged", "planning": deepcopy(list(self._planning.values()))}
 
     def turn(self, line):
         """Handle one line from a trusted user or host. No turn can grant approval."""
@@ -263,9 +304,14 @@ class Session:
             self._planner = local_plan
             self._classifier = None
             self._pending = self._last = None
-            return {"status": "local", "staged": len(self._notes), "notice": "Review again before saving."}
+            return {"status": "local", "staged": self.unsaved, "notice": "Review again before saving."}
         if command == "/discard" or api.extraction.WITHDRAW.search(line):
             return self.discard()
+        if command in ("/priority", "/depends", "/unplan"):
+            return self._stage_plan(command, argument)
+        if command in ("/next", "/plan"):
+            require(not argument or (command == "/plan" and argument.isdecimal()), "Use /plan [PAGE] or /next")
+            return self._remember_result(self._read_tool(command[1:], page=int(argument or 1)))
         if command == "/note":
             return self.note(argument)
         if phrase.startswith("remember "):
@@ -290,7 +336,8 @@ class Session:
             return {"status": "staged", "count": len(self._notes)}
         if command == "/notes":
             return {"status": "staged", "notes": [n["text"] for n in self._notes],
-                    "replacements": self._replace.copy(), "resolve": sorted(self._resolve)}
+                    "replacements": self._replace.copy(), "resolve": sorted(self._resolve),
+                    "planning": deepcopy(list(self._planning.values()))}
         if command == "/reload" or phrase == "load memory":
             return self.reload()
         if command == "/review" or phrase == "save memory":
@@ -315,6 +362,9 @@ class Session:
 
 HELP = """Ask a project question or use /resume, /tasks, /questions, /search TERMS,
  /history TERMS or /preferences. Use /note TEXT to stage a user statement.
+ /plan [PAGE] lists unfinished work. /next suggests a ready task.
+ /priority ID high|normal|low and /depends ID ID... stage task settings.
+ /depends ID none clears prerequisites. /unplan ID cancels staged settings.
  /replace ID NOTE links a correction. /resolve LINE stages closing an open question.
  /notes lists staged text. /undo removes the last note. /discard clears all notes.
  /review previews changes. /save requests separate terminal approval after review.
@@ -363,7 +413,7 @@ def main():
         # terminal show answers first, escaping non-printable record content.
         if interactive and "answer" in data:
             print("".join(c if c.isprintable() or c == "\n" else ascii(c)[1:-1] for c in data["answer"]))
-            if data.get("omitted"):
+            if data.get("omitted") and data.get("mode") not in ("plan", "next"):
                 print("Additional matches omitted. Try a narrower lookup.")
         elif interactive and "help" in data:
             print(data["help"])
@@ -394,7 +444,7 @@ def main():
             emit({"status": "refused", "error": str(exc), "notice": "Use /local and retry locally."})
         except ERRORS as exc:
             emit({"status": "refused", "error": str(exc)[:240]})
-    emit({"status": "closed", "unsaved": len(session._notes) + len(session._resolve)})
+    emit({"status": "closed", "unsaved": session.unsaved})
     return 0
 
 

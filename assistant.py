@@ -12,13 +12,15 @@ from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
 import extraction
+import planning
 
 # Import the trusted sibling CLI, never executable code from a supplied memory root.
 _loader = SourceFileLoader("memory_engine", str(Path(__file__).resolve().with_name("mem")))
 engine = module_from_spec(spec_from_loader(_loader.name, _loader))
 _loader.exec_module(engine)
 require = engine.require
-TASK = re.compile(r"^Task \[(open|blocked|done)\] (.+)$")
+TASK = engine.TASK
+task_state = engine.task_state
 SLOTS = {"goal": "Goal", "progress": "Progress", "next": "Next action", "blocker": "Blocker"}
 SKIP_WORDS = set("""
 a an the are is was were do does did what where how who when why which in and or for from of
@@ -31,9 +33,11 @@ def words(text):
     return set(re.findall(r"\w+", text.casefold()))
 
 
-def route(question):
+def route(question, project=None):
     """Small local fallback. A host can explicitly select a mode for other languages."""
     q = engine.norm(question).rstrip("?!.,")
+    if project:
+        q = re.sub(r" (?:on|for|in) (?:the )?" + re.escape(project) + r"(?: project)?$", "", q)
     if q in {"resume", "continue", "pick up where we left off"} or re.search(
             r"\b(where were we|where did we leave off|catch me up|project status)\b", q):
         return "resume"
@@ -41,16 +45,18 @@ def route(question):
         return "history"
     if re.search(r"\b(my preferences?|how (?:do|would) i (?:like|prefer)|my answer style)\b", q):
         return "preferences"
+    if re.fullmatch(r"(?:what(?:'s| is) next|what should (?:i|we) (?:do|work on) (?:first|next)|"
+                    r"which task (?:is next|should (?:i|we) (?:do|start|prioritize)(?: next)?))"
+                    r"(?: (?:on|for|in) (?:this |the )?project)?", q):
+        return "next"
+    if re.search(r"\b(project plan|task (?:order|priorities|dependencies)|prioritize (?:my |our )?tasks|"
+                 r"what(?:'s| is) ready to (?:start|work on)|which tasks are ready)\b", q):
+        return "plan"
     if re.search(r"\b(what(?:'s| is) (?:left|next)|next (?:steps?|actions?)|tasks?|pending|todo|to do|blockers?|blocked)\b", q):
         return "tasks"
     if re.search(r"\b(my|we|our|project|remember|recall|decided?|decision|chosen|choose|chose|agreed)\b", q):
         return "search"
     return "skip"
-
-
-def task_state(row):
-    match = TASK.fullmatch(row["title"])
-    return match[1] if match else None
 
 
 def priority(row):
@@ -81,13 +87,14 @@ def pending_questions(notes, project):
     return result
 
 
-def answer(root, project, context, question="", mode="auto", *, include_excerpts=False):
+def answer(root, project, context, question="", mode="auto", *, include_excerpts=False, page=1):
     """Return bounded extractive evidence for one project or one chosen SOUL."""
     path = engine.subject("projects/" + engine.slug(project))
     profile = engine.soul(context)
-    require(mode in {"auto", "resume", "tasks", "search", "preferences", "history", "skip", "questions"}, "Unknown mode")
+    require(mode in {"auto", "resume", "tasks", "plan", "next", "search", "preferences", "history", "skip", "questions"},
+            "Unknown mode")
     if mode == "auto":
-        mode = route(question)
+        mode = route(question, project)
         if mode == "skip" and engine.slug(project) in re.findall(r"[\w-]+", question.casefold()):
             mode = "search"
     if mode == "skip":
@@ -105,6 +112,10 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
                     "status": "found" if pending else "not_stored", "questions": pending}
         name = profile if mode == "preferences" else path
         rows = local_rows(root, name)
+        if mode in ("plan", "next"):
+            notes = [line for line in engine.read(root, "inbox.md").splitlines()[1:] if line]
+            result = planning.recommend(engine, rows, mode, page, len(pending_questions(notes, project)))
+            return {**result, "project": project, "context": context, "revision": revision, "mode": mode}
         if mode == "history":
             rows += local_rows(root, "archive/" + path)
             rows = [r for r in rows if r["status"] != "active" and r["source"] != "ai-suggested"]
@@ -200,7 +211,7 @@ def topic(title):
 def build_plan(memory, project, payload):
     """Translate reviewed events into the same actions used by mem consolidate."""
     engine.options(payload, ("revision", "project", "context", "summary", "events"),
-                   ("revision", "project", "context", "summary", "events", "read", "resolve"))
+                   ("revision", "project", "context", "summary", "events", "read", "resolve", "planning"))
     require(payload["revision"] == engine.head(memory.root), "Stale revision. Reload before review.")
     require(payload["project"] == project and payload["context"] == memory.context, "Scope mismatch")
     events = payload["events"]
@@ -271,6 +282,10 @@ def build_plan(memory, project, payload):
         memory.inbox += f"- {memory.date} — {note}\n"
         actions.append({**action, "line": len(memory.notes())})
 
+    plans = memory.plan_tasks(path, payload.get("planning", []))
+    require(not any(change["id"] in retired for change in plans),
+            "Save the task transition before editing its planning settings")
+    report.extend(plans)
     read = payload.get("read", [])
     require(isinstance(read, list) and all(k in known for k in read), "Read IDs must be active in this project")
     summary = engine.clean(payload["summary"])
@@ -302,8 +317,10 @@ def checkpoint(root, project, context, payload, *, approval=None):
             return {**review, "status": "preview", "digest": digest}
         require(isinstance(approval, str) and hmac.compare_digest(digest, approval), "Approval does not match preview")
         revision = engine.commit(root, files, f"checkpoint {session} {project}", report=False)
+        changed_ids = [b["id"] for _, _, b in changes]
+        changed_ids.extend(item["id"] for item in report if item["action"] == "plan")
         return {"status": "saved", "revision": revision, "session": session,
-                "records": [b["id"] for _, _, b in changes], "inbox_remaining": len(memory.notes())}
+                "records": changed_ids, "inbox_remaining": len(memory.notes())}
 
 
 def prepare_events(root, project, context, payload, *, classify=None, packet=False):
@@ -383,7 +400,8 @@ def main():
     cli.add_argument("--project", required=True)
     cli.add_argument("--context", default="default")
     commands = cli.add_subparsers(dest="command", required=True)
-    for op in ("resume", "tasks", "preferences", "questions", "review", "draft", "packet", "confirm"):
+    commands.add_parser("plan").add_argument("--page", type=int, default=1)
+    for op in ("resume", "tasks", "next", "preferences", "questions", "review", "draft", "packet", "confirm"):
         commands.add_parser(op)
     ask = commands.add_parser("ask")
     ask.add_argument("question")
@@ -406,7 +424,7 @@ def main():
         elif args.command == "ask":
             result = answer(*scope, args.question, args.mode)
         else:
-            result = answer(*scope, mode=args.command)
+            result = answer(*scope, mode=args.command, page=getattr(args, "page", 1))
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     except (engine.Refusal, engine.Empty, OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as exc:
