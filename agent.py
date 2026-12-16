@@ -78,6 +78,7 @@ class Session:
         self._notes = []
         self._new_tasks = []
         self._personal = []
+        self._inbox = []
         self._replace = {}
         self._resolve = set()
         self._planning = {}
@@ -111,12 +112,13 @@ class Session:
     def reload(self):
         opening = self._snapshot(refresh=True)
         self.revision = opening["revision"]
-        if (self._resolve or self._replace or self._planning or self._maintenance or self._personal
+        if (self._resolve or self._replace or self._planning or self._maintenance or self._personal or self._inbox
                 or any(g["op"] != "add" for g in self._goals)):
             opening["notice"] = "Check record IDs and question numbers again. Explicit edit targets cleared."
         self._goals = [g for g in self._goals if g["op"] == "add"]
         self._read.clear()
         # Inbox line numbers and explicit targets belong to the old revision.
+        self._inbox.clear()
         self._resolve.clear()
         self._planning.clear()
         self._maintenance.clear()
@@ -334,15 +336,16 @@ class Session:
     def _state(self):
         return (self.revision, deepcopy(self._notes), self._resolve.copy(), self._replace.copy(),
                 self._read.copy(), deepcopy(self._planning), deepcopy(self._goals), deepcopy(self._maintenance),
-                deepcopy(self._new_tasks), deepcopy(self._personal))
+                deepcopy(self._new_tasks), deepcopy(self._personal), self._inbox.copy())
 
     @property
     def unsaved(self):
         return sum(map(len, (self._notes, self._new_tasks, self._resolve, self._planning, self._goals,
-                             self._maintenance, self._personal)))
+                             self._maintenance, self._personal, self._inbox)))
 
     def discard(self):
         self._last = None
+        self._inbox.clear()
         self._new_tasks.clear()
         self._personal.clear()
         self._notes.clear()
@@ -359,6 +362,15 @@ class Session:
         self._pending = None
         staged = self._state()
         scope = {"project": self.project, "context": self.context, "revision": self.revision}
+        if self._inbox:
+            require(self.unsaved == len(self._inbox), "Review inbox captures separately. Use /consolidate none.")
+            proposal = {**scope, "inbox": self._inbox.copy()}
+            checked = api.checkpoint(*self._scope, proposal)
+            if checked["status"] == "no_changes":
+                self._inbox.clear()
+            else:
+                self._pending = (proposal, checked.pop("digest"))
+            return checked
         result = {"status": "no_changes", "skipped": []}
         if self._notes:
             result = api.prepare_events(*self._scope, {**scope, "turns": deepcopy(self._notes)}, classify=self._classifier)
@@ -466,6 +478,24 @@ class Session:
             return {"status": "local", "staged": self.unsaved, "notice": "Review again before saving."}
         if command == "/discard" or api.extraction.WITHDRAW.search(line):
             return self.discard()
+        if command == "/inbox":
+            require(not argument or argument.isdecimal(), "Use /inbox or /inbox PAGE")
+            return self._read_tool("inbox", page=int(argument or "1"))
+        if command == "/consolidate":
+            self._pending = None
+            if argument.strip() == "none":
+                self._inbox.clear()
+                return {"status": "cleared", "staged": self.unsaved}
+            require(self.unsaved == len(self._inbox), "Review other staged edits first")
+            fields = argument.split()
+            require(1 <= len(fields) <= 24 and all(i.isdecimal() for i in fields),
+                    "Use /consolidate LINE [LINE ...]")
+            self._inbox = [int(i) for i in fields]
+            try:
+                return self.review()
+            except ERRORS:
+                self._inbox.clear()
+                raise
         if command == "/undo-memory":
             require(not argument and self._personal, "No staged personal memory action")
             self._personal.pop()
@@ -479,7 +509,7 @@ class Session:
                 require(page.isdecimal(), "Expected a page number")
             else:
                 query, page = argument, "1"
-            require(command != "/links" or not query.strip(), "Use /links with an optional page")
+            require(command not in ("/links", "/health") or not query.strip(), "Unexpected query")
             return self._read_tool(command[1:], query.strip(), page=int(page))
         if command == "/handoff":
             result = handoff.snapshot(*self._scope, since=argument.strip() or None)
@@ -579,6 +609,7 @@ class Session:
             return {"status": "staged", "notes": [n["text"] for n in self._notes],
                     "personal": deepcopy(self._personal),
                     "new_tasks": deepcopy(self._new_tasks),
+                    "inbox": self._inbox.copy(),
                     "replacements": self._replace.copy(), "resolve": sorted(self._resolve),
                     "planning": deepcopy(list(self._planning.values())), "goals": deepcopy(self._goals),
                     "maintenance": deepcopy(self._maintenance)}
@@ -606,7 +637,9 @@ class Session:
 
 HELP = """Ask a project question or use /resume, /tasks, /questions, /search TERMS,
  /history TERMS or /preferences. Use /note TEXT to stage a user statement.
- /audit [PAGE] checks memory. /related ID [PAGE] explains links.
+ /health summarizes this scope. /audit [PAGE] checks project memory. /related ID [PAGE] explains links.
+ /inbox [PAGE] shows shared captures. /consolidate LINE [LINE ...] previews selected user notes.
+ /consolidate none cancels the inbox selection. Use /save to confirm a preview.
  /recall TERMS, /connections ID, /timeline ID and /links run locally. Append --page N.
  /person SLUG TITLE | TEXT, /learn SLUG TITLE | TEXT or /workflow SLUG TITLE | TEXT.
  /prefer TITLE | TEXT and /identity TITLE | TEXT stage a profile claim.

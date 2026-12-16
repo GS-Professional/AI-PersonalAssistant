@@ -1,113 +1,160 @@
-# AI-PersonalAssistant
+# AI Personal Assistant
 
-Resume a project in a fresh conversation, check the reason behind a decision and track what remains open. **mem** stores portable Markdown records. **assistant.py** selects evidence, tracks tasks and prepares changes for review. **agent.py** connects these operations in a multi-turn session. All three run locally with Python and Git.
+**Pick up a project in a fresh conversation, with the decisions, evidence and next steps intact.**
 
-[Agent session](docs/session.md) · [Task planning](docs/planning.md) · [Daily briefing](docs/daily.md) · [Memory review](docs/quality.md) · [Optional models](docs/providers.md) · [Conversation drafts](docs/conversation.md) · [Project assistant](docs/assistant.md) · [Agent instructions](SYSTEM.md) · [Command reference](docs/commands.md) · [Design decisions](docs/design.md) · [Synthetic tests](tests/test_memory.py)
+AI Personal Assistant keeps long-term memory in a folder of Markdown files you control. It can answer questions from saved records, plan work around dependencies and prepare updates for review. A different assistant can continue from a small project handoff.
 
-**Continue in another assistant.** Use the [project instructions](PROJECT_INSTRUCTIONS.md) with a reviewed Markdown handoff or the optional local MCP server. A new conversation can pick up the saved goal, blockers, decisions and next action. It can return notes for local approval. [See the handoff guide](docs/portability.md).
+**Experimental** · Python 3.10+ · Git · POSIX · Offline by default · Standard library only
 
-## What it remembers
+[What it does](#what-it-does) · [Architecture](#architecture) · [Try it locally](#try-it-locally) · [Implementation status](#implementation-status) · [Verification](#verification)
 
-**Connect personal memory to a project.** A local session can remember a preference, a person's schedule or a reusable procedure. Ask “What do you remember about Maya?” to see matching records and any connections you approved. The [personal memory guide](docs/personal.md) explains which files are shared, how to correct a claim and how to inspect earlier decisions.
+> **This repository contains the software.** Personal memory lives in a separate private folder. The project ships with fictional examples and creates no remote, account connection or background sync.
 
-Suppose Atlas used CSV because an offline reader needed it. The reader changes and the user selects TSV. A new session should retrieve TSV, the reason and the source. An explicit history query should still find the old CSV decision. A suggestion to try XML stays out of normal recall until the user accepts it.
+## What it does
 
-| Question | Where the assistant looks |
+Imagine a project called **Atlas**. You chose CSV because an offline reader needed it. Later you switched to TSV because some fields contain commas. The parser is ready, but the tests need a fixture.
+
+| In a new conversation | What the assistant can recover |
 | --- | --- |
-| How should I explain this at work? | The selected work SOUL |
-| What is left on Atlas? | Active blocks in `projects/atlas.md` |
-| What did we use before? | Linked decisions via `search --history` and `show` |
-| Do we know the user's address? | If there is no evidence, say it is not stored |
+| “Where were we on Atlas?” | The saved goal, progress, blocker and next action, with record IDs. |
+| “Why did we choose TSV?” | The current decision and the reason you gave. |
+| “What did we use before?” | The superseded CSV decision, clearly marked as history. |
+| “What should I work on next?” | A ready task, ranked using saved priorities, deadlines and prerequisites. |
+| “What is my home address?” | If the folder has no evidence, the assistant says so. |
 
-## One assistant session
+The assistant remembers what you choose to save. It does not record entire conversations. You can inspect the evidence, correct a claim, review a proposed change or discard it.
 
-With a fictional, previously initialized folder, start a session in the work context.
+### Everyday features
 
-```sh
-python3 agent.py --root "$VAULT" --project atlas --context work
-```
+| Capability | Try in a session | Guide |
+| --- | --- | --- |
+| Resume work and check evidence | `continue`, `/search exports`, `/history CSV` | [Sessions](docs/session.md) |
+| Plan around blockers | `/next`, `/plan`, `/trace Release`, `/impact Parser` | [Planning](docs/planning.md) · [Task dialogue](docs/dialogue.md) |
+| Manage commitments | `/today`, `/week`, `/followups`, `/goals` | [Daily planning](docs/daily.md) |
+| Recall people, preferences and procedures | `/recall maya`, `/links`, `/timeline ID` | [Personal memory](docs/personal.md) |
+| Organize captured notes | `/inbox`, `/consolidate 1 3`, `/review` | [Inbox review](docs/consolidation.md) |
+| Find old or conflicting claims | `/health`, `/audit`, `/related ID` | [Memory quality](docs/quality.md) |
+| Continue with another assistant | `/handoff`, `/handoff FULL_REVISION` | [Portability](docs/portability.md) |
 
-Ask “What is blocked and why did we choose CSV?” The local planner can look up tasks and decisions in a single turn. Use `/note` to stage a change, `/review` to inspect it and `/save` to request confirmation. A new conversation can pick up the approved changes with `continue`.
+## Architecture
 
-[Walk through a temporary project](docs/session.md#try-a-fictional-handoff) · [See the session tests](tests/test_agent.py)
-
-**Ask about work by name.** Try “What is blocking Release?” or “What would finishing Fixtures unblock?” Then say “Follow up on it tomorrow” to stage a change. Use `/focus` to compare the two highest-ranked ready tasks across selected projects. [See a complete conversation](docs/dialogue.md#try-a-release-plan).
-
-**What should I work on next?** If a high-priority release needs a parser and the parser needs sample files, `/next` can recommend collecting the samples first. It explains the dependency and cites the saved records. Use `/plan` to see what can start, what is waiting and which tasks need clarification. [Try the planning example](docs/planning.md#example-handoff).
-
-**Plan my day.** Use `/today` for up to three ready tasks across selected projects. Use `/attention` for upcoming work due today, missed dates and blockers. A session can read additional projects with `--include-project` while keeping edits in its primary project and selected goal context. [See a two-project example](docs/daily.md#how-the-shortlist-works).
-
-**What needs a follow-up?** Set a check-in independently of a deadline. The optional startup briefing names the first check due. Use `/week` for the next seven days and overdue work, and `/goals` for personal targets. A [recurring task](docs/daily.md#recurring-tasks) advances only when you approve its completion.
-
-**Can I trust this answer?** If two records give different timeouts for the same reader, `/audit` can show the conflicting values side by side. Use `/related ID` to inspect dependencies, sources and shared terms. [Review and consolidate records](docs/quality.md) after checking the evidence.
-
-**Offline by default.** The optional [model adapters](docs/providers.md) let you delegate evidence selection, classification of staged excerpts at review, or both. An external provider can see the data for the selected role. The session constructs answers from local records and keeps approval and Git writes local. Use `/local` to disable model calls for the rest of a session.
-
-For a host that manages its own conversation, individual commands remain available.
-
-```sh
-python3 assistant.py --root "$VAULT" --project atlas --context work resume
-python3 assistant.py --root "$VAULT" --project atlas --context work ask "Why did we choose TSV?"
-python3 assistant.py --root "$VAULT" --project atlas --context work tasks
-```
-
-The assistant quotes matching blocks with their IDs. At session close, a trusted host can submit selected user notes or structured events. The assistant can draft changes locally or use a host model to label the original excerpts. A replacement requires the active ID. If the same title already has a different value, the assistant flags the conflict for review. Nothing is saved during a lookup or preview.
-
-[Try a fictional conversation](docs/conversation.md#local-example) · [Review a structured checkpoint](docs/assistant.md#review-a-session-checkpoint) · [Conversation tests](tests/test_extraction.py)
-
-## How it works
+The local session has two paths. A question can return evidence without changing a file. A proposed change must pass a separate approval step before the session writes to Git.
 
 ```mermaid
 flowchart TD
-    A["Load selected SOUL and index"] --> B{"Need earlier context?"}
-    B -->|No| C["Answer from the request"]
-    B -->|Yes| D["Read one subject"]
-    D --> E{"Enough evidence?"}
-    E -->|Yes| F["Answer with block IDs"]
-    E -->|No| G["Search and inspect a block"]
-    G --> F
-    C --> H{"Save requested?"}
-    F --> H
-    H -->|Yes| I["Draft from selected notes"]
-    I --> J["Review a consolidation plan"]
-    J --> K["Validate and commit locally"]
-    H -->|No| L["Leave files unchanged"]
+    A["Local session or trusted host"] --> B["Question"]
+    A --> C["Selected notes or edits"]
+    B --> D["Choose scope and retrieve records"]
+    D --> E["Cited answer or missing evidence"]
+    C --> F["Classify and check for conflicts"]
+    F --> G{"Approve the preview?"}
+    G -->|No| H["Leave saved memory unchanged"]
+    G -->|Yes| I["Lock folder and recheck revision"]
+    I --> J["Validate records and commit locally"]
 ```
 
-A subject is one readable file with addressable blocks. Each block has a permanent ID, source, confidence, status and dates. The command-line tool serializes writes with a folder lock and records changes in local Git. Forgetting moves a block to the archive with its reason. The working tree and Git history retain it.
+### How the code fits together
 
-## Code and data stay separate
+| Layer | Implementation | Responsibility |
+| --- | --- | --- |
+| Session | [agent.py](agent.py) · [assistant.py](assistant.py) | Bind a project and context, route questions, assemble evidence and coordinate review. |
+| Memory engine | [mem](mem) · [SYSTEM.md](SYSTEM.md) | Parse Markdown, validate IDs and history, enforce budgets, serialize writes and record Git commits. |
+| Capture and review | [extraction.py](extraction.py) · [consolidation.py](consolidation.py) | Filter selected excerpts, classify supported statements, compare existing records and retain unresolved captures. |
+| Recall and quality | [personal.py](personal.py) · [quality.py](quality.py) | Rank keyword matches, follow approved links and flag possible contradictions or stale facts. |
+| Planning | [planning.py](planning.py) · [daily.py](daily.py) · [dialogue.py](dialogue.py) | Resolve prerequisites, rank ready work, track goals and interpret supported English task requests. |
+| External interfaces | [handoff.py](handoff.py) · [mcp_server.py](mcp_server.py) · [providers.py](providers.py) | Export a project snapshot, serve local MCP tools or optionally request model assistance. |
 
-This is the **public source repository**. It ships the memory engine, assistant and policy. The optional initialization command creates a separate local Git folder outside the source checkout. It copies the executable and policy, seeds empty profiles, index and inbox, and configures no remote. Never put actual memory in this project, its examples, test fixtures, issues or pull requests.
+### Inside the private folder
 
-**Requirements** — Python 3.10+, Git and a POSIX filesystem with advisory file locks. The default mode requires no third-party Python packages, hosted service, model credentials or database.
+Each subject has a Markdown file. A claim has a heading, a short body and a metadata comment with a stable ID, source, confidence, dates and status. A correction can link a new claim to its predecessor. Ordinary recall uses current evidence and excludes unconfirmed AI suggestions.
 
-To check the project in an isolated development environment, run the synthetic suite. It creates temporary Git repositories and discards them afterwards.
+| Files | Scope and purpose |
+| --- | --- |
+| `SOUL.md`, `GOALS.md`, `contexts/<name>/` | Separate default, work and personal profiles and goals. `--context` selects one. |
+| `projects/<name>.md` | Project state, decisions, tasks, dependencies and deadlines. |
+| `people/`, `knowledge/`, `workflows/` | Shared subject files for people, reusable facts and procedures. |
+| `links/<project>.md` or its context variant | Approved connections between specific record versions. |
+| `INDEX.md`, `inbox.md` | Generated startup map and shared queue of explicitly captured notes. |
+| `sessions/`, `archive/` | Dated summaries and retired records, available for explicit history lookups. |
+
+**Loading limits.** The engine allows 400 UTF-8 bytes each for the visible profile and compact index, 2,000 for a subject and 1,000 for a search result page or individual block view. These are conservative byte limits. The tools can scan files locally while returning only selected evidence. [See a complete block and the design choices](docs/design.md).
+
+**Write guarantees.** One writer at a time per working folder. The assistant checks the reviewed revision again under a lock and refuses stale approvals. Forgetting archives a record with its reason. Earlier Git commits and copies still contain it. Separate clones need an explicit handoff between writers.
+
+## Try it locally
+
+Use Python 3.10 or newer, Git and a POSIX filesystem with advisory locks. Run these commands from the source checkout in an interactive terminal. The example creates a disposable Git folder outside the checkout.
+
+```sh
+DEMO=$(mktemp -d)
+python3 mem init "$DEMO/memory"
+python3 agent.py --root "$DEMO/memory" --project atlas --context work
+```
+
+**1. Stage fictional information.** Enter each line at the session prompt.
+
+```text
+/note Our goal is offline reading.
+/note We chose CSV for exports because readers support it.
+/note Parser tests are blocked on a missing fixture.
+/note Task: Documentation — Explain file formats.
+/review
+```
+
+**2. Save one checkpoint.** Inspect the proposed records. Enter `/save` and type `SAVE` at the separate confirmation prompt. Then enter `/quit`. To abandon the draft instead, use `/discard`.
+
+**3. Start fresh.** Run the following in the same shell.
+
+```sh
+python3 agent.py --root "$DEMO/memory" --project atlas --context work
+```
+
+```text
+continue
+What is blocked and why did we choose CSV?
+/next
+/health
+/handoff
+```
+
+The answer should identify the missing fixture and cite the CSV decision. Documentation is ready to start. Use `/help` for session commands or see the [engine command reference](docs/commands.md).
+
+## Using other assistants
+
+| Environment | What works today | How changes return |
+| --- | --- | --- |
+| Local agent or trusted host | [Python session](docs/session.md#host-api) or [structured CLI](docs/assistant.md) | The host presents a preview and submits an approved checkpoint. |
+| Chat with project files | Attach a reviewed Markdown handoff and [project instructions](PROJECT_INSTRUCTIONS.md). | Bring the proposed notes packet back for local review. Uploaded copies are snapshots. |
+| MCP-capable client | [Local stdio server](docs/portability.md) exposes project recall, search and planning. | Optional draft packets only. The server has no save tool. |
+| Optional model API | [Adapters](docs/providers.md) for OpenAI, Anthropic, Gemini, Z.ai, DeepSeek, Ollama and compatible endpoints. | Models can select evidence or label staged excerpts. Approval and writes stay local. |
+
+**Privacy boundaries.** Contexts select profiles. Projects, shared subjects and the inbox remain visible across contexts. Use separate folders for strict separation. Review exports before sharing. A configured model can receive questions, project evidence or selected notes. Filters can miss sensitive information. Keep credentials out of memory.
+
+## Implementation status
+
+**The local memory and assistant workflows are implemented and tested on fictional data.** The remaining work is to measure their reliability in real sessions and evaluate live integrations.
+
+| Area | Implemented | What still needs verification or development |
+| --- | --- | --- |
+| Memory engine | Markdown records, IDs, contexts, locking, history, lint and maintenance | Recovery and usability with long-lived folders and multiple machines |
+| Retrieval | Scoped keyword search, cited answers, linked recall and history | Measure missed evidence and wrong matches on larger collections |
+| Saving | [Conversation drafts](docs/conversation.md), selected inbox filing, duplicate checks and approval | Measure missed facts, false conflicts and classification mistakes |
+| Personal assistant | Task dialogue, dependencies, recurring work, daily views and goal tracking | Evaluate recommendations against real schedules |
+| Portability | Revision-bound snapshots, return packets and a local MCP server | Verify end-to-end handoffs with live clients |
+| Models | Optional planner and classifier adapters with simulated responses | Verify provider behavior, latency, cost and data handling |
+
+**Outside the current build** are automatic private sync, direct hosted-account connections and background capture. Keyword retrieval remains the baseline. Revisit semantic search when measured misses justify the added complexity.
+
+## Verification
+
+Run the synthetic suite from the repository root.
 
 ```sh
 python3 -m unittest discover -s tests -v
 ```
 
-## Delivery stages
+The suite includes **152 tests**. The [cold recall test](tests/test_recall.py) runs 20 cases against a fresh clone, covering current decisions, history, missing evidence and project isolation. [Inbox tests](tests/test_consolidation.py) also check cancellation, stale approvals, conflicts and duplicate captures. These tests use temporary folders and simulated providers.
 
-| Stage | Scope | Status |
-| --- | --- | --- |
-| Memory engine | Files, IDs, contexts, explicit capture, reviewed consolidation, history, maintenance and regression checks | Implemented, experimental |
-| Project assistant | Rule-based routing, evidence-backed answers, project tasks, questions and reviewed checkpoints | Implemented, experimental |
-| Conversation drafts | Local classification, evidence references, optional host model labels and terminal approval | Implemented, experimental |
-| Agent session | Multi-step retrieval, cited answers, conflict resolution and reviewed saves | Implemented, experimental |
-| Project planning | Local task ranking, prerequisites, blocked work, unfinished counts and reviewed settings | Implemented, synthetic checks only |
-| Daily planning | Cross-project shortlist, task deadlines, context-specific goals and attention checks | Implemented, synthetic checks only |
-| Commitments | Follow-ups, recurring tasks, seven-day agenda, measurable goal progress and target dates | Implemented, synthetic checks only |
-| Task dialogue | English task requests, contextual references, prerequisite and impact traces, personalized focus recommendations | Implemented, synthetic checks only |
-| Personal memory | Local profile and subject edits, approved connections, linked recall and version history | Implemented, synthetic checks only |
-| Memory review | Conflict and duplicate checks, related records, reviewed archival, freshness and cold recall checks | Implemented, synthetic checks only |
-| Model adapters | OpenAI, Anthropic, Gemini, Z.ai, DeepSeek, Ollama and compatible Chat Completions endpoints | Implemented, synthetic checks only |
-| Agent portability | Project instructions, revision-bound Markdown handoffs, reviewed return packets and local MCP tools | Implemented, synthetic checks only |
-| Live provider evaluation | Check model behavior, latency, costs and retrieval quality on authorized fixtures | Deferred |
-| Real evaluation | User-approved workloads, cross-agent handoff, missed memories and privacy review | Deferred |
-| Integrations | Private synchronization and live hosted project connections | Deferred |
+## Background
 
-A file-capable agent can use the protocol today if it can run the tool in a trusted private environment. This project treats hosted chat uploads as snapshots. Calling a model API does not connect a hosted chat account, capture background activity or synchronize the memory folder.
-
-The earlier JavaScript prototype is preserved at [52945e7](https://github.com/GS-Professional/AI-PersonalAssistant/tree/52945e714ecc7b04f504d315a710eab53ff21024). Its storage format differs from this implementation. The design draws on [Waku Agent](https://github.com/ShenSeanChen/waku-agent) for selective retrieval and batched consolidation.
+[Waku Agent](https://github.com/ShenSeanChen/waku-agent) inspired selective retrieval and batched consolidation. The [earlier JavaScript prototype](https://github.com/GS-Professional/AI-PersonalAssistant/tree/52945e714ecc7b04f504d315a710eab53ff21024) remains available in Git history and uses a different storage format.

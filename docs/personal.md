@@ -47,6 +47,8 @@ The session recognizes a limited set of explicit English statements beginning wi
 
 - **What do you remember about me?** and **Who am I?** read only the selected profile. This lookup never expands connections into projects or shared subjects.
 - `/recall TERMS` matches all significant words across the subject slug, heading and claim. It supports simple plural matching and exact current IDs. To narrow the subject, use `/recall people/maya`, `/recall knowledge/csv quoting` or `/recall workflows/releases`. Direct matches come first. Confirmed links add at most one step and each record appears once.
+- Exact IDs, subject names and headings rank first. For equally strong word matches, recall favors records without conflict or aging flags, then higher confidence and more recent updates or recorded reads. Uncertainty labels stay visible regardless of rank.
+- [Memory health](consolidation.md#check-memory-health) summarizes this scope without returning individual claims.
 - `/connections ID` starts from a current claim. Possible links come from a shared source reference or at least two shared terms. They stay suggestions until explicitly linked. `/related ID` remains the project-only inspection tool.
 - `/timeline ID` starts at the current version and follows verified predecessor links within the same file. Earlier claims are labeled superseded. The view stops at a removed or archived predecessor. Use the trusted local history tools for a deeper investigation.
 - Append `--page 2` to any of these commands or `/links` to see another page. The visible answer fits eight entries and 2,000 UTF-8 bytes per page, or 1,000 bytes for a timeline. A “not stored” result applies only to the selected scope.

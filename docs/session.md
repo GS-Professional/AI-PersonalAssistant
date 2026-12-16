@@ -61,6 +61,9 @@ Try staging `/note Parser tests are done.` and inspecting `/review`. The preview
 | `/preferences` | Read the selected profile's preferences locally. |
 | `Show evidence` | Repeat the preceding project result while its revision is current. |
 | `/questions` | Show numbered unresolved questions for this project. |
+| `/health` | Count active, uncertain and aging records, possible conflicts, inactive links and pending work. |
+| `/inbox [PAGE]` | Inspect the shared inbox locally. Captures may be from any project or context. |
+| `/consolidate LINE [LINE ...]` | [Preview selected user captures](consolidation.md) separately from other edits. Use `/consolidate none` to clear the selection. |
 | `/note TEXT` or `Remember that …` | Select a single user statement for the next review. |
 | `/replace ID NOTE` | Link an explicit correction to an active block. Use the same topic and kind. |
 | `/resolve LINE` | Stage the removal of an answered question from this project's inbox. |

@@ -5,7 +5,7 @@ import re
 import extraction
 import quality
 
-MODES = ("recall", "connections", "timeline", "links")
+MODES = ("recall", "connections", "timeline", "links", "health")
 CATEGORIES = {"person": ("people", "fact"), "learn": ("knowledge", "fact"),
               "workflow": ("workflows", "procedure"), "prefer": ("core", "preference"),
               "identity": ("core", "identity")}
@@ -178,6 +178,25 @@ def apply(engine, memory, project, edits, retired):
     return report, changed
 
 
+def health(engine, records, current, findings, pressure, dormant):
+    counts = {
+        "active": len(current),
+        "uncertain": sum(r["confidence"] == "low" for r in current.values()),
+        "aging": sum(quality.aging(engine, r) for r in current.values()),
+        "stale": sum(r["status"] == "stale" for r in records.values()),
+        "duplicate_pairs": findings["duplicate"], "conflict_pairs": findings["conflict"],
+        "inactive_links": dormant, "near_limit": pressure,
+    }
+    lines = [
+        "Primary project, selected profile and shared subjects",
+        f"Active {len(current)} · uncertain {counts['uncertain']} · aging {counts['aging']} · stale {counts['stale']}",
+        f"Possible conflicts {findings['conflict']} · duplicate pairs {findings['duplicate']}",
+        f"Inactive links {dormant} (/links) · files at or above 80% of budget {pressure}",
+        "Use /audit for project findings and /recall for individual subjects.",
+    ]
+    return {"mode": "health", "status": "found", "counts": counts, "evidence": [], "answer": "\n".join(lines)}
+
+
 def lookup(engine, root, project, context, mode, query, page):
     """Called under the host's shared lock. Load no archives, sessions or unrelated projects."""
     engine.require(mode in MODES, "Unknown memory view")
@@ -187,6 +206,8 @@ def lookup(engine, root, project, context, mode, query, page):
         query = engine.clean(query)
         engine.require(not extraction.SENSITIVE.search(query), "Omit sensitive search terms")
     records, paths, current = {}, {}, {}
+    findings = defaultdict(int)
+    pressure = dormant = 0
     conflicts = set()
     profile_only = mode == "recall" and engine.norm(query) in ("me", "myself", "my profile")
     files = (engine.soul(context),) if profile_only else engine.available(root, history=False, context=context)
@@ -194,6 +215,9 @@ def lookup(engine, root, project, context, mode, query, page):
         if not engine.endpoint_in_scope(path, context, project):
             continue
         rows = engine.parse(path, engine.read(root, path))[1]
+        if mode == "health":
+            limit = 400 if path == engine.soul(context) else BUDGET
+            pressure += engine.size(engine.visible(rows)) >= limit * 4 // 5
         for row in rows:
             key = row["id"]
             engine.require(key not in records, "Duplicate ID in memory scope")
@@ -201,6 +225,7 @@ def lookup(engine, root, project, context, mode, query, page):
             if engine.active(row):
                 current[key] = row
         for left, right, (kind, _) in quality.issues(engine, [r for r in rows if engine.active(r)]):
+            findings[kind] += 1
             if kind == "conflict":
                 conflicts.update((left["id"], right["id"]))
 
@@ -217,6 +242,7 @@ def lookup(engine, root, project, context, mode, query, page):
         engine.require(key not in records, "Duplicate connection ID")
         records[key] = edge
         live = a in current and b in current
+        dormant += not live
         if live:
             graph[a][b] = graph[b][a] = key
         if mode == "links":
@@ -224,6 +250,10 @@ def lookup(engine, root, project, context, mode, query, page):
                      else "Inactive endpoint. Review or unlink this connection.")
             entries.append({"kind": "linked" if live else "inactive", "line": f"[{key}] {label}",
                             "ids": [key, a, b] if live else [key]})
+
+    if mode == "health":
+        engine.require(page == 1 and not query, "Use health without arguments")
+        return health(engine, records, current, findings, pressure, dormant)
 
     def add(key, kind, label, refs=()):
         row = records[key]
@@ -254,7 +284,12 @@ def lookup(engine, root, project, context, mode, query, page):
                 continue
             scored = quality.search_score({**row, "title": row["about"] + " " + row["title"]}, terms)
             if scored[0] == len(terms) or terms == {key}:
-                hits.append(((key in terms, *scored, row["updated"], key), key))
+                exact = engine.norm(normalized) in (row["about"], engine.norm(row["title"]))
+                reliable = key not in conflicts and not quality.aging(engine, row)
+                confidence = {"high": 2, "medium": 1, "low": 0}[row["confidence"]]
+                rank = (key in terms, exact, *scored, reliable, confidence,
+                        max(row["updated"], row["last_read"]), row["updated"], key)
+                hits.append((rank, key))
         ordered = [key for _, key in sorted(hits, reverse=True)]
         included = set(ordered)
         for key in ordered:

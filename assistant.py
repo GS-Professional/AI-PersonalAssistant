@@ -11,6 +11,7 @@ from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
+import consolidation
 import daily
 import extraction
 import personal
@@ -107,7 +108,7 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
     path = engine.subject("projects/" + engine.slug(project))
     profile = engine.soul(context)
     require(mode in {"auto", "resume", "tasks", "plan", "next", "search", "preferences", "history", "skip", "questions",
-                     "audit", "related", "trace", "impact", *daily.MODES, *personal.MODES},
+                     "audit", "related", "trace", "impact", "inbox", *daily.MODES, *personal.MODES},
             "Unknown mode")
     if mode == "auto":
         recall = personal.recall_query(question)
@@ -125,8 +126,18 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
         require(engine.file_at(root, profile).exists(), "Unknown context")
         require(not engine.git(root, "status", "--porcelain"), "Review uncommitted edits before recall.")
         revision = engine.head(root)
+        if mode == "inbox":
+            result = consolidation.inbox(engine, root, page)
+            return {**result, "revision": revision}
         if mode in personal.MODES:
             result = personal.lookup(engine, root, project, context, mode, question, page)
+            if mode == "health":
+                notes = engine.inbox_notes(engine.read(root, "inbox.md"))
+                questions = len(pending_questions(notes, project))
+                captures = sum(not n.partition(" — ")[2].lstrip().startswith("?") for n in notes)
+                result["counts"].update(project_questions=questions, shared_captures=captures)
+                result["answer"] += (f"\nProject questions {questions} (/questions)"
+                                     f" · shared captures {captures} (/inbox)")
             return {**result, "project": project, "context": context, "revision": revision}
         if mode in daily.MODES:
             names = daily.scope(engine, project, include_projects)
@@ -336,11 +347,14 @@ def goal_changes(memory, project, edits):
 
 def build_plan(memory, project, payload):
     """Translate reviewed events into the same actions used by mem consolidate."""
-    engine.options(payload, ("revision", "project", "context", "summary", "events"),
+    engine.options(payload, ("revision", "project", "context"),
                    ("revision", "project", "context", "summary", "events", "read", "resolve", "planning",
-                    "goals", "maintenance", "personal"))
+                    "goals", "maintenance", "personal", "inbox"))
     require(payload["revision"] == engine.head(memory.root), "Stale revision. Reload before review.")
     require(payload["project"] == project and payload["context"] == memory.context, "Scope mismatch")
+    if "inbox" in payload:
+        return consolidation.plan(engine, memory, project, payload, candidate, topic)
+    require("events" in payload and "summary" in payload, "Expected events and summary")
     events = payload["events"]
     require(isinstance(events, list) and len(events) <= 24, "Expected up to 24 events")
     path = engine.subject("projects/" + project)
@@ -473,6 +487,9 @@ def checkpoint(root, project, context, payload, *, approval=None):
         memory = engine.Memory(root, context)
         memory.check()
         batch, report, extra_ids = build_plan(memory, project, payload)
+        if "inbox" in payload and not batch["actions"]:
+            require(approval is None, "No eligible captures to save")
+            return {"status": "no_changes", "changes": report, "inbox_remaining": len(memory.notes())}
         session, changes, _ = engine.prepare_batch(memory, batch)
         quality.check_restorations(engine, memory, payload.get("maintenance", []))
         files = memory.changes()
@@ -547,6 +564,8 @@ def confirm(root, project, context, proposal, reader, writer):
         # Discard any previous preview and digest. Only the locally regenerated view is trusted.
         proposal = proposal["proposal"]
     preview = checkpoint(root, project, context, proposal)
+    if preview["status"] == "no_changes":
+        return preview
     writer.write(json.dumps(preview, indent=2, ensure_ascii=True) + "\n")
     writer.write("Commit this checkpoint? Type SAVE to confirm: ")
     writer.flush()
@@ -578,7 +597,7 @@ def main():
         commands.add_parser(op).add_argument("id", help="Exact task title or current ID")
     for op in personal.MODES:
         view = commands.add_parser(op)
-        if op != "links":
+        if op not in ("links", "health"):
             view.add_argument("id", metavar="QUERY" if op == "recall" else "ID")
         view.add_argument("--page", type=int, default=1)
     for mode in daily.MODES:

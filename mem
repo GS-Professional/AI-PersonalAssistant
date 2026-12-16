@@ -412,6 +412,13 @@ def age(iso):
     return (dt.date.today() - dt.date.fromisoformat(iso)).days
 
 
+def inbox_notes(inbox):
+    lines = inbox.splitlines()[1:]
+    require(all(not line or (line.startswith("- ") and " — " in line) for line in lines),
+            "Malformed capture. Inspect inbox.md")
+    return [line for line in lines if line]
+
+
 class Memory:
     """One in-memory change set. No file is modified until validation completes."""
 
@@ -769,10 +776,7 @@ class Memory:
         return result
 
     def notes(self):
-        lines = self.inbox.splitlines()[1:]
-        require(all(not line or (line.startswith("- ") and " — " in line) for line in lines),
-                "Malformed capture. Inspect inbox.md")
-        return [line for line in lines if line]
+        return inbox_notes(self.inbox)
 
     def changes(self):
         self.check()

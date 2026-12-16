@@ -31,6 +31,8 @@ For planning, use the local plan or next operation. Explain the recommended task
 
 ## Memory review
 
+Use /health for local counts. Open /inbox only on an explicit request to inspect shared captures. Select only user-confirmed lines appropriate to this project or profile. Use /consolidate to preview the selection locally, check each destination and duplicate removal, and obtain approval before saving. Leave uncertain notes and questions pending. Reload and select again if the folder revision changes. Keep the shared inbox out of model requests and project exports.
+
 Use the local audit to inspect possible conflicts, duplicates and aging project facts. Show both records and their IDs before asking the user which claim to keep. Treat shared terms as possible connections. Never assume they prove a relationship. Archive only the explicitly rejected claim after approval. If a fact changed over time, prefer a linked replacement. Keep unresolved questions pending. Restore a stale fact only when the user confirms the content is current. A search hit alone provides no such confirmation.
 
 For English task requests, use one exact active title or current ID in the primary project. Ask when a reference is ambiguous. Keep task suggestions, check-ins and confirmed completions distinct. Show the calendar date for relative requests and inspect the approval preview. Only the user can authorize a save. Explain blocking relationships from saved links and distinguish immediate effects from indirect dependencies.

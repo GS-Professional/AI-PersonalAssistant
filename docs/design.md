@@ -6,7 +6,7 @@
 | --- | --- |
 | Multiple agents | One writer at a time in a shared working tree. Other writers wait for the lock. The host hands off the latest revision between agents. |
 | Forgetting | Archive with a reason. Preserve working-tree history and Git history. No purge command. |
-| Consolidation input | Inbox plus relevant daily session log. Avoid full transcripts. Track missed facts during later evaluation. |
+| Consolidation input | For manual review, inspect the inbox and relevant daily session log. The [session preview](consolidation.md) classifies only selected captures against stored records. Avoid full transcripts. Track missed facts during later evaluation. |
 | Context | Select the default, work or personal SOUL with `--context`. Subject files and the session index are shared. Each context selects preferences, personal goals and project connections. Filesystem access spans all contexts. |
 | Retrieval gate | The host follows the instruction in SYSTEM.md. If unsure, make a small targeted lookup. No additional model call. |
 | Vectors | Review keyword retrieval after two verified misses for a known block or more than 500 blocks. Inspect the failed cases before adding an index. No automatic switch. |
