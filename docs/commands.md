@@ -71,6 +71,7 @@ Place options before the command. `--root PATH` defaults to the directory contai
 | `consolidate` | Review the inbox interactively. With noninteractive stdin, list numbered notes and the current revision. |
 | `maintain` | Preview decay, inactive projects and older generations. Only `--apply` changes records. |
 | `index` | Rebuild the compact map. Already up-to-date returns exit code 1. |
+| `recover` | [Preview an interrupted engine save](recovery.md). Supply `recover --apply APPROVAL` with the reviewed fingerprint to finish it. |
 | `git MESSAGE` | Commit reviewed, validated manual edits to known memory files. It refuses staged changes or missing IDs. |
 
 Exit codes are 0 for success, 1 for no result or no changes, 2 for a refused command and 3 for a failed lint check. Inspect stderr. If a batch failed, check the working tree before retrying.

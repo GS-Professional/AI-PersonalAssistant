@@ -73,7 +73,7 @@ Show the summary and each change to the user. Only after approval, have the trus
 python3 assistant.py --root "$VAULT" --project atlas --context work save --approval "$DIGEST" < "$PROPOSAL"
 ```
 
-A successful save returns the committed revision, new session ID, changed block IDs and remaining inbox count. One local commit records the batch. If a save fails, inspect the error and worktree before retrying. Never report that a preview was saved.
+A successful save returns the committed revision, new session ID, changed block IDs and remaining inbox count. One local commit records the batch. If a save fails, inspect the error and worktree before retrying. When the engine reports an interrupted save, use the [recovery procedure](recovery.md) and reopen the session after verification. Never report that a preview was saved.
 
 ### Event rules
 

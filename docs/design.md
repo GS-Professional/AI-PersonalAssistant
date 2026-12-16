@@ -65,11 +65,17 @@ Load reads the selected profile, index and optional subject. Search and ID looku
 
 Maintenance is a review operation. It proposes marking facts and episodes stale after 180 days without use or updates. It proposes archiving active blocks of a project after 90 days without updates or a linked session. An unfinished task with a deadline or follow-up is exempt from age-based staleness and keeps its project out of the inactive-project list. Chains longer than four generations retain the newest two in the subject and move older superseded blocks to the archive. Preferences and identity have no age-based expiry. Reads never touch files. Accepted consolidation plans can advance last-read dates.
 
+## Interrupted saves
+
+After validation, the engine stores the exact proposed contents as local Git objects. Before replacing any memory file it writes a private journal at `.git/mem-pending.json` with the starting branch and revision, a unique save identifier, the operation, destination paths, object IDs and before and after hashes. The journal stays out of tracked files. While it exists, the engine blocks normal reads and writes so another session cannot consume a partial update.
+
+The engine replaces files by atomic rename, checks the staged objects and records the batch in one commit with a `Memory-Save` fingerprint. The journal is removed after the commit is verified. [Recovery](recovery.md) compares the journal with the current files, staging area, branch and revision. A matching commit with the original parent permits cleanup without another commit. A competing edit or missing object stops recovery. The fingerprint detects accidental corruption and binds the preview to its observed state. It provides no authentication.
+
 ## Operational limits
 
 - A POSIX advisory lock covers cooperating clients in **one checkout**. It does not coordinate disconnected clones. Use one host checkout or hand off the latest private revision before another agent starts. No background sync, push, pull or remote creation is implemented.
 - The host chooses the context and controls approval. Explicit writes assume a trusted caller. A shell-capable agent with unrestricted filesystem access can bypass the CLI. Inspect copies of the executable and policy before using them.
-- Writes validate the prospective state, replace each changed file using a same-directory temporary file and commit the batch once. Multiple files do not form a crash-proof filesystem transaction. After an interruption, check `git status`, inspect the diff privately and reconcile it before continuing. Normal writes refuse a dirty working tree. Revert a reviewed commit with Git in the private folder when necessary, then check lint.
+- Normal writes refuse a dirty working tree. The pending journal and Git objects belong to one working folder. Keep its Git directory and memory files on the same filesystem. Process recovery cannot guarantee durability across media failure, a power cut or manual removal of pending objects. Initialization and manual edits have separate lifecycles. Reverting a completed commit remains a deliberate Git operation.
 - Memory is plaintext. Restrict access to the entire directory, including Git history. Simple pattern checks cannot recognize every secret. Never provide sensitive values through arguments, plans or logs. An archive is recoverable and cannot satisfy a request for irreversible erasure.
 - A deployment with separate hosts would need a trusted writer service or coordinated handoff, authentication, consent and a recovery procedure. Those are later decisions.
 

@@ -89,6 +89,8 @@ Each subject has a Markdown file. A claim has a heading, a short body and a meta
 
 **Write guarantees.** One writer at a time per working folder. The assistant checks the reviewed revision again under a lock and refuses stale approvals. Forgetting archives a record with its reason. Earlier Git commits and copies still contain it. Separate clones need an explicit handoff between writers.
 
+**Interrupted save?** Run `mem recover` in the private folder to inspect the pending update. After review, the engine can finish the original save or recognize that Git already recorded it. Conflicting edits stop recovery. [Recovery guide](docs/recovery.md)
+
 ## Try it locally
 
 Use Python 3.10 or newer, Git and a POSIX filesystem with advisory locks. Run these commands from the source checkout in an interactive terminal. The example creates a disposable Git folder outside the checkout.
@@ -146,7 +148,7 @@ The answer should identify the missing fixture and cite the CSV decision. Docume
 
 | Area | Implemented | What still needs verification or development |
 | --- | --- | --- |
-| Memory engine | Markdown records, IDs, contexts, locking, history, lint and maintenance | Recovery and usability with long-lived folders and multiple machines |
+| Memory engine | Markdown records, IDs, contexts, locking, history, lint, maintenance and interrupted-save recovery | Storage failure, long-lived folders and handoffs between machines |
 | Retrieval | Scoped keyword search, cited answers, linked recall, project changes and history | Measure missed evidence and wrong matches on larger collections |
 | Saving | [Conversation drafts](docs/conversation.md), selected inbox filing, duplicate checks and approval | Measure missed facts, false conflicts and classification mistakes |
 | Personal assistant | Task dialogue, dependencies, recurring work, daily views and goal tracking | Evaluate recommendations against real schedules |
@@ -163,7 +165,14 @@ Run the synthetic suite from the repository root.
 python3 -m unittest discover -s tests -v
 ```
 
-The suite includes **160 tests**. The [cold recall test](tests/test_recall.py) runs 20 cases against a fresh clone, covering current decisions, history, missing evidence and project isolation. [Inbox tests](tests/test_consolidation.py) check cancellation, stale approvals, conflicts and duplicate captures. [Project change tests](tests/test_changes.py) check revision comparisons, incomplete history and archived content. These tests use temporary folders and simulated providers.
+The suite includes **174 tests** using temporary folders and simulated providers.
+
+| Checks | Coverage |
+| --- | --- |
+| [Cold recall](tests/test_recall.py) | 20 cases against a fresh clone covering current decisions, history, missing evidence and project isolation |
+| [Inbox review](tests/test_consolidation.py) | Cancellation, stale approvals, conflicts and duplicate captures |
+| [Project changes](tests/test_changes.py) | Revision comparisons, incomplete history and archived content |
+| [Save recovery](tests/test_recovery.py) | Process exits before, during and after a save, interrupted retries and conflicting edits |
 
 ## Background
 

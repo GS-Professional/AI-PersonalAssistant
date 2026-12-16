@@ -6,6 +6,7 @@ import contextlib
 import datetime as dt
 import fcntl
 from graphlib import CycleError, TopologicalSorter
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -128,13 +129,15 @@ def subject(value):
     return f"{parts[0]}/{slug(parts[1])}.md"
 
 
-def git(root, *args):
-    command = ["git", "-C", str(root), "-c", "user.name=Memory",
+def git(root, *args, data=None, raw=False):
+    command = ["git", "--no-optional-locks", "-C", str(root), "-c", "user.name=Memory",
                "-c", "user.email=memory@localhost", "-c", "commit.gpgSign=false",
                "-c", "core.hooksPath=/dev/null", *args]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=30)
-    require(result.returncode == 0, "Git failed during " + args[0] + ". Inspect the private worktree.")
-    return result.stdout.strip()
+    result = subprocess.run(command, capture_output=True, input=data, timeout=30)
+    # check-ignore exits 1 when none of the paths are ignored.
+    require(result.returncode == 0 or (args[0] == "check-ignore" and result.returncode == 1),
+            "Git failed during " + args[0] + ". Inspect the private worktree.")
+    return result.stdout if raw else result.stdout.decode("utf-8").strip()
 
 
 def file_at(root, name):
@@ -157,16 +160,17 @@ def read(root, name, fallback=None):
     return p.read_text(encoding="utf-8")
 
 
-def replace(root, name, data):
+def replace(root, name, data, *, scratch=None):
     p = file_at(root, name)
     p.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=p.parent, mode="w", encoding="utf-8", delete=False) as f:
+    with tempfile.NamedTemporaryFile(dir=scratch or p.parent, mode="w", encoding="utf-8", delete=False) as f:
         temp = Path(f.name)
         try:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
             os.replace(temp, p)
+            sync_dir(p.parent)
         finally:
             temp.unlink(missing_ok=True)
 
@@ -175,8 +179,20 @@ def head(root):
     return git(root, "rev-parse", "HEAD")
 
 
+def sync_dir(directory):
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+JOURNAL = ".git/mem-pending.json"
+RECOVERY = "Interrupted save. Inspect with mem recover before continuing."
+
+
 @contextlib.contextmanager
-def locked(root, write, wait):
+def locked(root, write, wait, *, recovery=False):
     require((root / ".git").is_dir() and not (root / ".git").is_symlink()
             and read(root, ".mem-v1") == "memory-v1\n", "Expected a dedicated memory folder")
     require(0 <= wait <= 120, "Invalid lock timeout")
@@ -190,18 +206,155 @@ def locked(root, write, wait):
             except BlockingIOError:
                 require(time.monotonic() < deadline, "Another agent is using memory. Retry later.")
                 time.sleep(0.05)
+        require(recovery or not file_at(root, JOURNAL).exists(), RECOVERY)
         yield
 
 
-def commit(root, changes, message, *, report=True):
-    pending = {k: v for k, v in changes.items() if read(root, k, "") != v}
-    if not pending:
-        raise Empty("No changes")
-    for name, content in pending.items():
-        replace(root, name, content)
-    git(root, "add", "--", *pending)
-    git(root, "commit", "-qm", "mem: " + message, "--", *pending)
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def disk_hash(root, name):
+    path = file_at(root, name)
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+
+
+def memory_path(name):
+    if name in ("INDEX.md", "inbox.md"):
+        return True
+    slug_pattern = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+    return bool(re.fullmatch(
+        rf"(?:archive/)?(?:(?:contexts/{slug_pattern}/)?(?:SOUL|GOALS|links/{slug_pattern})"
+        rf"|(?:people|knowledge|projects|workflows|sessions)/{slug_pattern})\.md", name))
+
+
+def check_index(root, base, files):
+    """Only the original index or entries staged by this save are acceptable."""
+    staged = []
+    for line in git(root, "diff", "--cached", "--raw", "--no-renames", "--no-abbrev", base).splitlines():
+        meta, _, name = line.partition("\t")
+        fields = meta.split()
+        require(name in files and len(fields) == 5 and fields[1] == "100644"
+                and fields[3] == files[name]["blob"] and fields[4] in ("A", "M"),
+                "Unexpected staged edits. Inspect the private index.")
+        staged.append(name)
+    return staged
+
+
+def check_checkout(root, plan):
+    busy = ("index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply",
+            "rebase-merge", "sequencer", "BISECT_START")
+    require(not any((root / ".git" / name).exists() for name in busy),
+            "Git operation in progress. Inspect the private checkout.")
+    require(git(root, "rev-parse", "--symbolic-full-name", "HEAD") == plan["branch"],
+            "Branch changed. Return to the original checkout.")
+    require(not git(root, "check-ignore", "--", *plan["files"]),
+            "Ignored memory destination. Check the private Git ignore rules.")
+
+
+def verify_commit(root, base, checksum):
+    require(git(root, "show", "-s", "--format=%P", "HEAD") == base and
+            git(root, "show", "-s", "--format=%B", "HEAD").endswith("Memory-Save: " + checksum),
+            "Revision changed outside the interrupted save. Inspect Git history.")
+
+
+def save_state(root, plan):
+    """Check the entire batch before the first write, including on every retry."""
+    fields = ("base", "branch", "message", "files", "nonce")
+    options(plan, fields, fields)
+    base, files = plan["base"], plan["files"]
     revision = head(root)
+    oid = rf"[0-9a-f]{{{len(revision)}}}"
+    require(re.fullmatch(oid, base) and isinstance(files, dict) and files, "Invalid save metadata")
+    require(all(memory_path(name) for name in files), "Invalid memory destination")
+    check_checkout(root, plan)
+    finished = revision != base
+    if finished:
+        verify_commit(root, base, fingerprint(plan))
+    for line in git(root, "status", "--porcelain=v1", "--untracked-files=all", "--no-renames", "-z",
+                    raw=True).split(b"\0"):
+        if line:
+            require(not finished and line[3:].decode("utf-8") in files
+                    and line[:2] in (b"??", b" M", b"M ", b"A ", b"AM", b"MM"),
+                    "Unexpected working tree edits. Inspect git status.")
+    staged = check_index(root, base, files)
+    if finished:
+        require(set(staged) == set(files), "Committed files differ from the approved save.")
+    pending, contents = [], {}
+    for name, entry in files.items():
+        require(re.fullmatch(oid, entry["blob"]), "Invalid memory object")
+        data = git(root, "cat-file", "blob", entry["blob"], raw=True)
+        after = hashlib.sha256(data).hexdigest()
+        require(after == entry["after"], "Save object failed verification.")
+        contents[name] = data.decode("utf-8")
+        current = disk_hash(root, name)
+        if current != after:
+            require(not finished and current == entry["before"], "File changed outside this save. Inspect it privately.")
+            pending.append(name)
+    state = {"save": fingerprint(plan), "revision": revision, "pending": sorted(pending),
+             "staged": sorted(staged), "committed": finished}
+    return state, contents
+
+
+def finish_save(root, plan, state, contents):
+    if not state["committed"]:
+        for name in state["pending"]:
+            require(disk_hash(root, name) == plan["files"][name]["before"], "File changed during save.")
+            replace(root, name, contents[name], scratch=root / ".git")
+        git(root, "add", "--", *contents)
+        require(set(check_index(root, plan["base"], plan["files"])) == set(contents),
+                "Staged files differ from the approved save.")
+        check_checkout(root, plan)
+        require(head(root) == plan["base"], "Revision changed during save.")
+        git(root, "commit", "-qm", "mem: " + plan["message"], "-m", "Memory-Save: " + state["save"],
+            "--", *contents)
+        verify_commit(root, plan["base"], state["save"])
+    revision = head(root)
+    file_at(root, JOURNAL).unlink()
+    sync_dir(root / ".git")
+    return revision
+
+
+def recover(root, approval):
+    if not file_at(root, JOURNAL).exists():
+        raise Empty("No interrupted save.")
+    record = json.loads(read(root, JOURNAL))
+    require(isinstance(record, dict) and isinstance(record.get("plan"), dict)
+            and record.get("checksum") == fingerprint(record["plan"]), "Invalid save journal. Inspect privately.")
+    plan = record["plan"]
+    state, contents = save_state(root, plan)
+    if approval is None:
+        print(json.dumps({**state, "files": sorted(contents), "approval": fingerprint(state)}, indent=2))
+        return
+    require(approval == fingerprint(state), "Recovery preview changed. Run mem recover again.")
+    print("Recovered", finish_save(root, plan, state, contents))
+
+
+def commit(root, changes, message, *, report=True):
+    """Publish a validated batch once. Keep approved bytes in local Git until recovery."""
+    require(not file_at(root, JOURNAL).exists(), RECOVERY)
+    files = {}
+    for name, text in changes.items():
+        require(memory_path(name), "Unexpected save destination")
+        data = text.encode("utf-8")
+        before = disk_hash(root, name)
+        after = hashlib.sha256(data).hexdigest()
+        if before != after:
+            files[name] = {"before": before, "after": after,
+                           "blob": git(root, "hash-object", "-w", "--stdin", data=data)}
+    if not files:
+        raise Empty("No changes")
+    plan = {"base": head(root), "branch": git(root, "rev-parse", "--symbolic-full-name", "HEAD"),
+            "message": message, "files": files, "nonce": secrets.token_hex(16)}
+    state, contents = save_state(root, plan)
+    require(not state["staged"] and not git(root, "status", "--porcelain"), "Unexpected local edits.")
+    try:
+        replace(root, JOURNAL, json.dumps({"checksum": state["save"], "plan": plan}) + "\n")
+        revision = finish_save(root, plan, state, contents)
+    except (OSError, Refusal, subprocess.TimeoutExpired) as error:
+        if not file_at(root, JOURNAL).exists():
+            raise
+        raise Refusal(RECOVERY) from error
     if report:
         print("Committed", revision[:12], message)
     return revision
@@ -1027,6 +1180,8 @@ def parser():
     commands.add_parser("init").add_argument("target")
     commands.add_parser("load").add_argument("--subject")
     commands.add_parser("head")
+    recovery = commands.add_parser("recover", help="Inspect an interrupted memory save")
+    recovery.add_argument("--apply", metavar="APPROVAL", help="Finish the exact previewed save")
     commands.add_parser("changes").add_argument("since")
     verification = commands.add_parser("verify")
     verification.add_argument("id")
@@ -1070,6 +1225,8 @@ def dispatch(root, a):
     op = a.op
     if a.expect:
         require(a.expect == head(root), "Stale revision. Reload memory.")
+    if op == "recover":
+        return recover(root, a.apply)
     require(file_at(root, soul(a.context)).exists(), "Unknown context")
     if op == "head":
         return print(head(root))
@@ -1137,7 +1294,9 @@ def main():
         else:
             readonly = a.op in ("load", "show", "head", "search", "lint", "changes") or (a.op == "index" and a.full)
             root = a.root.resolve()
-            with locked(root, not readonly, a.wait):
+            recovery = a.op == "recover"
+            readonly = readonly or (recovery and a.apply is None)
+            with locked(root, not readonly, a.wait, recovery=recovery):
                 dispatch(root, a)
         return 0
     except Empty as exc:
