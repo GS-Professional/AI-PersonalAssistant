@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 import assistant as api
+import handoff
 import providers
 
 engine = api.engine
@@ -338,6 +339,11 @@ class Session:
             return {"status": "local", "staged": self.unsaved, "notice": "Review again before saving."}
         if command == "/discard" or api.extraction.WITHDRAW.search(line):
             return self.discard()
+        if command == "/handoff":
+            result = handoff.snapshot(*self._scope, since=argument.strip() or None)
+            require(result["revision"] == self.revision, "Memory changed. Reload and review again.")
+            self._last = None
+            return result
         if command in ("/audit", "/related"):
             fields = argument.split()
             target = ""
@@ -442,6 +448,7 @@ class Session:
 HELP = """Ask a project question or use /resume, /tasks, /questions, /search TERMS,
  /history TERMS or /preferences. Use /note TEXT to stage a user statement.
  /audit [PAGE] checks memory. /related ID [PAGE] explains links.
+ /handoff [REVISION] shows a portable snapshot of the saved primary project.
  /keep KEEP_ID ARCHIVE_ID stages a choice for a flagged pair.
  /stale ID and /verify ID stage fact reviews. /undo-check cancels the last one.
  /plan [PAGE] lists unfinished work. /next suggests a ready task.
@@ -502,7 +509,7 @@ def main():
         # terminal show answers first, escaping non-printable record content.
         if interactive and "answer" in data:
             print("".join(c if c.isprintable() or c == "\n" else ascii(c)[1:-1] for c in data["answer"]))
-            if data.get("omitted") and data.get("mode") not in ("plan", "next", "audit", "related", *api.daily.MODES):
+            if data.get("omitted") and data.get("mode") not in ("plan", "next", "audit", "related", "handoff", *api.daily.MODES):
                 print("Additional matches omitted. Try a narrower lookup.")
         elif interactive and "help" in data:
             print(data["help"])

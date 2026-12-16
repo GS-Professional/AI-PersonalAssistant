@@ -78,6 +78,10 @@ The [session runtime](session.md) pins a revision, reads the selected SOUL and p
 
 The [primary-project review](quality.md) groups similar statements before comparing their values. New claims that may conflict are held for review. Existing records stay intact until the user explicitly chooses a resolution. Relationship suggestions are computed on demand. The [cold recall checks](../tests/test_recall.py) exercise retrieval on a clean local clone.
 
+## Portable sessions
+
+The [handoff adapter](portability.md) exposes a bounded view of the primary project. The host binds the project and context. The local MCP process has read tools and an optional note packaging tool. A separate trusted process interprets a returned packet against the same revision and asks for approval. The revision prevents accidental stale writes. It supplies no proof of authorship.
+
 ## What comes next
 
 1. Evaluate the [conversation adapter](conversation.md) with an authorized model host. Compare the same selected notes against local rules and measure missed claims, false memories and incorrect replacements. Keep side effects behind explicit permissions.

@@ -33,6 +33,7 @@ Try staging `/note Parser tests are done.` and inspecting `/review`. The preview
 | Input | Behavior |
 | --- | --- |
 | A project question | Choose relevant lookups, then return cited excerpts. A self-contained request can skip memory entirely. |
+| `/handoff [FULL_REVISION]` | Show a [portable snapshot](portability.md) of the saved primary project. Supply an earlier revision to include change counts. Staged notes remain local. |
 | `/resume` or `continue` | Present the current project handoff. The slash command always stays local. Natural language can invoke an enabled planner. |
 | `/today`, `/attention`, `/overview`, `/goals` | Read local [daily views](daily.md) across the host-selected projects. |
 | `/due ID YYYY-MM-DD` | Stage a deadline. Use `none` to clear it. |

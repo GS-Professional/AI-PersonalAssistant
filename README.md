@@ -4,6 +4,8 @@ Resume a project in a fresh conversation, check the reason behind a decision and
 
 [Agent session](docs/session.md) · [Task planning](docs/planning.md) · [Daily briefing](docs/daily.md) · [Memory review](docs/quality.md) · [Optional models](docs/providers.md) · [Conversation drafts](docs/conversation.md) · [Project assistant](docs/assistant.md) · [Agent instructions](SYSTEM.md) · [Command reference](docs/commands.md) · [Design decisions](docs/design.md) · [Synthetic tests](tests/test_memory.py)
 
+**Continue in another assistant.** Use the [project instructions](PROJECT_INSTRUCTIONS.md) with a reviewed Markdown handoff or the optional local MCP server. A new conversation can pick up the saved goal, blockers, decisions and next action. It can return notes for local approval. [See the handoff guide](docs/portability.md).
+
 ## What it remembers
 
 Suppose Atlas used CSV because an offline reader needed it. The reader changes and the user selects TSV. A new session should retrieve TSV, the reason and the source. An explicit history query should still find the old CSV decision. A suggestion to try XML stays out of normal recall until the user accepts it.
@@ -92,9 +94,10 @@ python3 -m unittest discover -s tests -v
 | Daily planning | Cross-project shortlist, task deadlines, context-specific goals and attention checks | Implemented, synthetic checks only |
 | Memory review | Conflict and duplicate checks, related records, reviewed archival, freshness and cold recall checks | Implemented, synthetic checks only |
 | Model adapters | OpenAI, Anthropic, Gemini, Z.ai, DeepSeek, Ollama and compatible Chat Completions endpoints | Implemented, synthetic checks only |
+| Agent portability | Project instructions, revision-bound Markdown handoffs, reviewed return packets and local MCP tools | Implemented, synthetic checks only |
 | Live provider evaluation | Check model behavior, latency, costs and retrieval quality on authorized fixtures | Deferred |
 | Real evaluation | User-approved workloads, cross-agent handoff, missed memories and privacy review | Deferred |
-| Integrations | Private synchronization, optional MCP access and hosted project connections | Deferred |
+| Integrations | Private synchronization and live hosted project connections | Deferred |
 
 A file-capable agent can use the protocol today if it can run the tool in a trusted private environment. This project treats hosted chat uploads as snapshots. Calling a model API does not connect a hosted chat account, capture background activity or synchronize the memory folder.
 
