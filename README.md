@@ -38,20 +38,27 @@ The assistant remembers what you choose to save. It does not record entire conve
 
 ## Architecture
 
-The local session has two paths. A question can return evidence without changing a file. A proposed change must pass a separate approval step before the session writes to Git.
+The assistant reads from one private memory folder. Questions leave the folder unchanged. To save an edit, the user reviews the proposal and the engine checks that the folder is still at the reviewed revision.
+
+![Architecture. A session retrieves evidence for answers or reviews edits before committing them to the private Markdown folder.](docs/architecture.svg)
+
+<details>
+<summary>View the architecture in Mermaid</summary>
 
 ```mermaid
-flowchart TD
-    A["Local session or trusted host"] --> B["Question"]
-    A --> C["Selected notes or edits"]
-    B --> D["Choose scope and retrieve records"]
-    D --> E["Cited answer or missing evidence"]
-    C --> F["Classify and check for conflicts"]
-    F --> G{"Approve the preview?"}
-    G -->|No| H["Leave saved memory unchanged"]
-    G -->|Yes| I["Lock folder and recheck revision"]
-    I --> J["Validate records and commit locally"]
+graph TD
+    A["Project session"] --> B["Question"]
+    A --> C["Selected notes"]
+    B --> D["Retrieve relevant records"]
+    D --> E["Answer with evidence"]
+    C --> F["Check for conflicts"]
+    F --> G["Review proposed changes"]
+    G --> H["Cancel and keep saved memory"]
+    G --> I["Approve and check revision"]
+    I --> J["Commit Markdown files to Git"]
 ```
+
+</details>
 
 ### How the code fits together
 

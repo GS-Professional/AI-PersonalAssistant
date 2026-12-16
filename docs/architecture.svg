@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="514" viewBox="0 0 880 514" role="img" aria-labelledby="title description">
+  <title id="title">How a project session reads and updates memory</title>
+  <desc id="description">A question retrieves current records and returns cited evidence. Selected notes pass through conflict checks and user review. Approval allows the engine to lock the folder, check its revision and commit the validated Markdown files. Cancelling leaves the folder unchanged.</desc>
+  <style>
+    text {font-family:Arial,Helvetica,sans-serif;fill:#162940;text-anchor:middle}
+    .heading {font-weight:bold;font-size:22px}
+    .detail {font-size:17px;fill:#405369}
+    .label {font-size:14px;font-weight:bold;letter-spacing:2px}
+    .line {fill:none;stroke:#607487;stroke-width:2;marker-end:url(#arrow)}
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+      <path fill="#607487" d="M0 0L8 4L0 8Z"/>
+    </marker>
+  </defs>
+  <rect width="880" height="514" rx="18" fill="#f4f7fa"/>
+  <rect x="24" y="22" width="832" height="82" rx="12" fill="#172c44"/>
+  <text x="440" y="56" class="heading" style="fill:white">Project session</text>
+  <text x="440" y="82" class="detail" style="fill:#d6e6f4">A trusted host selects the project and profile</text>
+  <path class="line" d="M224 104v37"/>
+  <path class="line" d="M656 104v37"/>
+  <rect x="24" y="145" width="400" height="219" rx="12" fill="#e6f1ff" stroke="#a7c7ef"/>
+  <rect x="456" y="145" width="400" height="219" rx="12" fill="#def4ed" stroke="#98d2c4"/>
+  <text class="label" x="224" y="177" style="fill:#215794">READ</text>
+  <text class="label" x="656" y="177" style="fill:#006254">WRITE</text>
+  <text class="heading" x="224" y="213">Ask a question</text>
+  <text class="detail" x="224" y="240">Find relevant records in scope</text>
+  <text class="heading" x="656" y="213">Select notes or edits</text>
+  <text class="detail" x="656" y="240">Classify and check for conflicts</text>
+  <path class="line" d="M224 254v22"/>
+  <path class="line" d="M656 254v22"/>
+  <text class="heading" x="224" y="309">Answer with evidence</text>
+  <text class="detail" x="224" y="336">Cite record IDs or flag missing evidence</text>
+  <text class="heading" x="656" y="309">Review the changes</text>
+  <text class="detail" x="656" y="336">Cancel to leave saved memory unchanged</text>
+  <path class="line" d="M224 408v-40"/>
+  <path class="line" d="M656 364v41"/>
+  <text x="296" y="392" class="label" style="fill:#215794">RECORDS</text>
+  <text x="731" y="392" class="label" style="fill:#006254">APPROVED</text>
+  <rect x="24" y="409" width="832" height="82" rx="12" fill="white" stroke="#b6c5d4"/>
+  <text x="440" y="443" class="heading">Private Markdown folder</text>
+  <text x="440" y="470" class="detail">One writer locks the folder, checks the revision and commits validated files to Git</text>
+</svg>
