@@ -309,13 +309,22 @@ class Session:
         else:
             require(key in self._planning or len(self._planning) < 24, "Review the current task edits first")
             edit = self._planning.get(key, {"id": key})
-            if command == "/priority":
+            require("complete" not in edit and (command != "/complete" or len(edit) == 1),
+                    "Save task settings separately from completion or use /unplan ID")
+            if command == "/complete":
+                require(not values, "Use /complete ID")
+                edit["complete"] = True
+            elif command == "/repeat":
+                require(len(values) == 1 and values[0] in (*engine.CADENCES, "none"),
+                        "Use /repeat ID daily|weekly|monthly|none")
+                edit["repeat"] = None if values[0] == "none" else values[0]
+            elif command == "/priority":
                 require(len(values) == 1 and values[0] in engine.PRIORITIES, "Use /priority ID high|normal|low")
                 edit["priority"] = values[0]
-            elif command == "/due":
+            elif command in ("/due", "/followup"):
                 require(len(values) == 1 and (values[0] == "none" or engine.valid_date(values[0])),
-                        "Use /due ID YYYY-MM-DD or /due ID none")
-                edit["due"] = None if values[0] == "none" else values[0]
+                        f"Use {command} ID YYYY-MM-DD or {command} ID none")
+                edit[command[1:]] = None if values[0] == "none" else values[0]
             else:
                 if values == ["none"]:
                     values = []
@@ -369,12 +378,12 @@ class Session:
                 self._maintenance.append(change)
             self._pending = None
             return {"status": "staged", "maintenance": deepcopy(self._maintenance)}
-        if command in ("/priority", "/depends", "/unplan", "/due"):
+        if command in ("/priority", "/depends", "/unplan", "/due", "/followup", "/repeat", "/complete"):
             return self._stage_plan(command, argument)
         if command.removeprefix("/") in api.daily.MODES and command.startswith("/"):
             require(not argument or argument.isdecimal(), "Use a page number only")
             return self._daily(command[1:], int(argument or 1))
-        if command in ("/goal", "/goal-here", "/achieve", "/retire", "/undo-goal"):
+        if command in ("/goal", "/goal-here", "/achieve", "/retire", "/undo-goal", "/progress", "/target"):
             if command == "/undo-goal":
                 require(self._goals, "No staged goal changes")
                 self._goals.pop()
@@ -387,6 +396,13 @@ class Session:
                     edit = {"op": "add", "text": value}
                     if command == "/goal-here":
                         edit["project"] = self.project
+                elif command in ("/progress", "/target"):
+                    fields = argument.split()
+                    check = engine.valid_progress if command == "/progress" else engine.valid_date
+                    require(len(fields) == 2 and re.fullmatch(engine.ID, fields[0])
+                            and (fields[1] == "none" or check(fields[1])),
+                            "Use /progress ID CURRENT/TOTAL or /target ID YYYY-MM-DD. Use none to clear.")
+                    edit = {"op": command[1:], "id": fields[0], "value": None if fields[1] == "none" else fields[1]}
                 else:
                     require(re.fullmatch(engine.ID, argument), "Expected an active goal ID")
                     edit = {"op": command[1:], "id": argument}
@@ -453,8 +469,13 @@ HELP = """Ask a project question or use /resume, /tasks, /questions, /search TER
  /stale ID and /verify ID stage fact reviews. /undo-check cancels the last one.
  /plan [PAGE] lists unfinished work. /next suggests a ready task.
  /today, /overview, /attention and /goals read selected projects locally.
+ /week lists dates over the next seven days. /followups lists checks due now.
  /due ID YYYY-MM-DD sets a deadline. Use none to clear it.
+ /followup ID YYYY-MM-DD sets a separate check-in. Use none to clear.
+ /repeat ID daily|weekly|monthly|none sets a cadence for a dated task.
+ /complete ID stages completion and advances a due recurring task.
  /goal TEXT and /goal-here TEXT stage personal and project-linked goals.
+ /progress ID CURRENT/TOTAL and /target ID YYYY-MM-DD track goals. Use none to clear.
  /achieve ID or /retire ID archives a goal after review. /undo-goal undoes staging.
  /priority ID high|normal|low and /depends ID ID... stage task settings.
  /depends ID none clears prerequisites. /unplan ID cancels staged settings.

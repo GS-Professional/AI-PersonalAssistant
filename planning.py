@@ -33,6 +33,8 @@ def analyze(engine, rows, questions, today=None):
             groups[key] = "review"
         elif state[key] == "blocked":
             groups[key] = "blocked"
+        elif "repeat" in tasks[key] and tasks[key]["due"] > today:
+            groups[key] = "scheduled"
         elif deps:
             groups[key] = "waiting"
         else:
@@ -49,7 +51,7 @@ def analyze(engine, rows, questions, today=None):
                          key=lambda d: (tasks[d]["due"], d != k, d), default=None)
                   for k in remaining}
     deadlines = {k: tasks[d]["due"] if d else None for k, d in due_source.items()}
-    buckets = ("ready", "review", "blocked", "waiting")
+    buckets = ("ready", "review", "blocked", "waiting", "scheduled")
 
     def rank(k):
         return (buckets.index(groups[k]), *urgency(deadlines[k], today), effective[k], deadlines[k] or "z",
@@ -74,6 +76,10 @@ def analyze(engine, rows, questions, today=None):
         reasons = [priorities[priority[key]] + " priority"]
         if row.get("due"):
             reasons.append(f"due {row['due']}")
+        if "repeat" in row:
+            reasons.append(f"repeats {row['repeat']}")
+        if "followup" in row:
+            reasons.append(f"follow up {row['followup']}")
         if due_source[key] and due_source[key] != key:
             deadline_id = tasks[due_source[key]]["id"]
             refs.append(deadline_id)
@@ -103,6 +109,7 @@ def analyze(engine, rows, questions, today=None):
         label = group.capitalize()
         line = f"{label} · {title} [{row['id']}] — {description(row, title)}\n  " + ", ".join(reasons)
         add(row, group, line, refs, priority=priorities[priority[key]], due=row.get("due"),
+            repeat=row.get("repeat"), followup=row.get("followup"),
             effective_due=deadlines[key], updated=row["updated"], title=title,
             effective_priority=priorities[effective[key]], downstream=len(downstream[key]))
 
@@ -127,7 +134,7 @@ def recommend(engine, rows, mode, page, questions):
     if items and items[0]["group"] == "ready":
         items[0]["line"] = items[0]["line"].replace("Ready ·", "Suggested next ·", 1)
     summary = (f"{counts['ready']} ready, {counts['waiting']} waiting, {counts['blocked']} blocked, "
-               f"{counts['review']} to verify, {counts['done']} done.")
+               f"{counts['review']} to verify, {counts['scheduled']} scheduled, {counts['done']} done.")
     if questions:
         summary += f" {questions} unresolved. See /questions."
     if not counts["ready"]:
@@ -145,9 +152,9 @@ def recommend(engine, rows, mode, page, questions):
         used += cost
     engine.require(type(page) is int and 1 <= page <= len(pages) and (mode == "plan" or page == 1),
                    "Unknown plan page")
-    selected = pages[page - 1] if mode == "plan" else items[:1]
+    selected = pages[page - 1] if mode == "plan" else [i for i in items if i["group"] != "scheduled"][:1]
     lines = [summary] + [item["line"] for item in selected]
-    if mode == "next" and len(items) > 1:
+    if mode == "next" and len(items) > len(selected):
         lines.append("See /plan for the full list.")
     if mode == "plan" and page < len(pages):
         lines.append(f"Continue with /plan {page + 1}.")

@@ -60,7 +60,7 @@ The engine uses **UTF-8 byte limits** as conservative bounds for byte-based toke
 
 Load reads the selected profile, index and optional subject. Search and ID lookup scan files locally as needed. Validation and writes scan the collection for global invariants. These disk scans do not feed the entire collection into the assistant. Subject ranking uses recent update dates. Keyword search gives more weight to heading and subject hits than body hits.
 
-Maintenance is a review operation. It proposes marking facts and episodes stale after 180 days without use or updates. It proposes archiving active blocks of a project after 90 days without updates or a linked session. Chains longer than four generations retain the newest two in the subject and move older superseded blocks to the archive. Preferences and identity have no age-based expiry. Reads never touch files. Accepted consolidation plans can advance last-read dates.
+Maintenance is a review operation. It proposes marking facts and episodes stale after 180 days without use or updates. It proposes archiving active blocks of a project after 90 days without updates or a linked session. An unfinished task with a deadline or follow-up is exempt from age-based staleness and keeps its project out of the inactive-project list. Chains longer than four generations retain the newest two in the subject and move older superseded blocks to the archive. Preferences and identity have no age-based expiry. Reads never touch files. Accepted consolidation plans can advance last-read dates.
 
 ## Operational limits
 

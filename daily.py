@@ -1,8 +1,10 @@
 """Local read-only planning across a host-selected list of projects."""
+from datetime import date, timedelta
+
 import planning
 
 
-MODES = ("today", "overview", "attention", "goals")
+MODES = ("today", "overview", "attention", "goals", "followups", "week")
 
 
 def count(n, noun):
@@ -17,8 +19,16 @@ def scope(engine, project, extra):
 def agenda(engine, projects, goals, mode, page, today):
     """Build a bounded page from one revision. No model input or persisted read markers."""
     ready, alerts, overview, objectives = [], [], [], []
+    calendar, checks = [], []
+    horizon = (date.fromisoformat(today) + timedelta(days=6)).isoformat()
     cited = {}
     linked = {}
+
+    def dated(entry, when, label):
+        flag = "overdue" if when < today else "today" if when == today else "upcoming"
+        return {**entry, "date": when, "event": label, "timing": flag,
+                "line": f"{when} · {flag} · {label}\n  {entry['line']}"}
+
     for goal in goals:
         if not engine.active(goal):
             continue
@@ -32,7 +42,23 @@ def agenda(engine, projects, goals, mode, page, today):
         label = project or "Personal"
         if goal["confidence"] == "low":
             label += " · verify"
-        objectives.append({"project": project, "line": f"{label} · {goal['text']} [{key}]", "refs": [key]})
+        line = f"{label} · {goal['text']} [{key}]"
+        if "progress" in goal:
+            current, total = map(int, goal["progress"].split("/"))
+            line += f" · {goal['progress']} ({100 * current // total}%)"
+            if current == total:
+                line += " · confirm achievement"
+        target = goal.get("target")
+        if target:
+            line += f" · target {target}"
+        entry = {"id": key, "project": project, "line": line, "refs": [key],
+                 "target": target, "progress": goal.get("progress")}
+        objectives.append(entry)
+        if target and target <= horizon:
+            item = dated(entry, target, "goal review")
+            calendar.append(item)
+            if target <= today:
+                alerts.append((0 if target < today else 1, target, item))
 
     def rank(item):
         due = item["effective_due"]
@@ -47,7 +73,8 @@ def agenda(engine, projects, goals, mode, page, today):
         counts, items, records = planning.analyze(engine, rows, questions, today)
         cited.update(records)
         summary = (f"{project} · {counts['ready']} ready, {counts['waiting']} waiting, "
-                   f"{counts['blocked']} blocked, {counts['review']} to verify, {count(questions, 'question')}")
+                   f"{counts['blocked']} blocked, {counts['review']} to verify, "
+                   f"{counts['scheduled']} scheduled, {count(questions, 'question')}")
         project_goal = next((r for r in rows if engine.active(r) and r["title"] == "Goal"), None)
         refs = []
         if project_goal:
@@ -64,8 +91,20 @@ def agenda(engine, projects, goals, mode, page, today):
             entry = {**item, "project": project, "refs": list(item["refs"])}
             tags = []
             due = item.get("due")
+            follow = item.get("followup")
+            scoped = {**entry, "line": f"{project} · {item['line']}"}
+            if due and due <= horizon:
+                calendar.append(dated(scoped, due, "deadline and follow-up" if due == follow else "deadline"))
+            if follow and follow <= horizon:
+                check = dated(scoped, follow, "follow-up")
+                if follow != due:
+                    calendar.append(check)
+                if follow <= today:
+                    checks.append(check)
             if due and due <= today:
                 tags.append("overdue" if due < today else "due today")
+            if follow and follow <= today:
+                tags.append("follow-up overdue" if follow < today else "follow up today")
             if item["group"] == "ready":
                 if project in linked:
                     entry["refs"].append(linked[project])
@@ -76,11 +115,14 @@ def agenda(engine, projects, goals, mode, page, today):
             if item.get("updated") and engine.age(item["updated"]) >= planning.REVIEW_DAYS:
                 tags.append("check progress")
             if tags:
-                level = 0 if due and due < today else 1 if due == today else 2
-                alerts.append((level, due or "z", {**entry, "line": f"{project} · {', '.join(tags)}\n  {item['line']}"}))
+                earliest = min(due or "z", follow or "z")
+                level = 0 if earliest < today else 1 if earliest == today else 2
+                alerts.append((level, earliest, {**entry, "line": f"{project} · {', '.join(tags)}\n  {item['line']}"}))
 
     ready.sort(key=rank)
-    alerts.sort(key=lambda a: (a[0], a[1], a[2]["project"], a[2].get("id", "")))
+    alerts.sort(key=lambda a: (a[0], a[1], a[2]["project"] or "", a[2].get("id", "")))
+    for collection in (checks, calendar):
+        collection.sort(key=lambda e: (e["date"], e["project"] or "", e["id"]))
     if mode == "today":
         entries = []
         for pos, item in enumerate(ready[:3], 1):
@@ -95,8 +137,18 @@ def agenda(engine, projects, goals, mode, page, today):
             heading += " No ready task recorded."
         if alerts:
             heading += f" {count(len(alerts), 'item')} in /attention."
+        if checks:
+            first = checks[0]
+            heading += (f" {count(len(checks), 'check')} due in /followups."
+                        f"\nFirst follow-up · {first['date']} · {first['project']} · "
+                        f"{first['title']} [{first['id']}]")
         if objectives:
             heading += f" {count(len(objectives), 'active goal')} in /goals."
+    elif mode == "week":
+        heading = f"{today} to {horizon}, including overdue work · {count(len(calendar), 'dated item')}."
+        entries = calendar
+    elif mode == "followups":
+        heading, entries = f"{today} · {count(len(checks), 'follow-up')} due.", checks
     elif mode == "attention":
         heading, entries = f"{today} · {count(len(alerts), 'item')} to check.", [x[2] for x in alerts]
     elif mode == "overview":
@@ -119,9 +171,12 @@ def agenda(engine, projects, goals, mode, page, today):
     lines = [heading, *(i["line"] for i in selected)]
     if page < len(pages):
         lines.append(f"Continue with /{mode} {page + 1}.")
+    refs = [r for item in selected for r in item["refs"]]
+    if mode == "today" and checks:
+        refs.append(checks[0]["id"])
     evidence = [{k: cited[ref][k] for k in ("id", "source", "confidence", "updated")}
-                for ref in dict.fromkeys(r for item in selected for r in item["refs"])]
+                for ref in dict.fromkeys(refs)]
     return {"status": "found" if entries else "not_stored", "date": today, "mode": mode,
             "page": page, "pages": len(pages), "answer": "\n".join(lines), "evidence": evidence,
             "items": selected, "omitted": len(entries) - len(selected), "ready_count": len(ready),
-            "attention_count": len(alerts), "goal_count": len(objectives)}
+            "attention_count": len(alerts), "followup_count": len(checks), "goal_count": len(objectives)}

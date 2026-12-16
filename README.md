@@ -33,6 +33,8 @@ Ask “What is blocked and why did we choose CSV?” The local planner can look 
 
 **Plan my day.** Use `/today` for up to three ready tasks across selected projects. Use `/attention` for upcoming work due today, missed dates and blockers. A session can read additional projects with `--include-project` while keeping edits in its primary project and selected goal context. [See a two-project example](docs/daily.md#how-the-shortlist-works).
 
+**What needs a follow-up?** Set a check-in independently of a deadline. The optional startup briefing names the first check due. Use `/week` for the next seven days and overdue work, and `/goals` for personal targets. A [recurring task](docs/daily.md#recurring-tasks) advances only when you approve its completion.
+
 **Can I trust this answer?** If two records give different timeouts for the same reader, `/audit` can show the conflicting values side by side. Use `/related ID` to inspect dependencies, sources and shared terms. [Review and consolidate records](docs/quality.md) after checking the evidence.
 
 **Offline by default.** The optional [model adapters](docs/providers.md) let you delegate evidence selection, classification of staged excerpts at review, or both. An external provider can see the data for the selected role. The session constructs answers from local records and keeps approval and Git writes local. Use `/local` to disable model calls for the rest of a session.
@@ -92,6 +94,7 @@ python3 -m unittest discover -s tests -v
 | Agent session | Multi-step retrieval, cited answers, conflict resolution and reviewed saves | Implemented, experimental |
 | Project planning | Local task ranking, prerequisites, blocked work, unfinished counts and reviewed settings | Implemented, synthetic checks only |
 | Daily planning | Cross-project shortlist, task deadlines, context-specific goals and attention checks | Implemented, synthetic checks only |
+| Commitments | Follow-ups, recurring tasks, seven-day agenda, measurable goal progress and target dates | Implemented, synthetic checks only |
 | Memory review | Conflict and duplicate checks, related records, reviewed archival, freshness and cold recall checks | Implemented, synthetic checks only |
 | Model adapters | OpenAI, Anthropic, Gemini, Z.ai, DeepSeek, Ollama and compatible Chat Completions endpoints | Implemented, synthetic checks only |
 | Agent portability | Project instructions, revision-bound Markdown handoffs, reviewed return packets and local MCP tools | Implemented, synthetic checks only |

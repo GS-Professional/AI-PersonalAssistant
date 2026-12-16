@@ -1,6 +1,6 @@
 # Plan a project from saved tasks
 
-Use `/next` when you want one recommendation. Use `/plan` to see what is ready, waiting for another task, explicitly blocked or in need of verification. Both commands run locally against the session's saved revision, even if you enabled a model provider. They make no edits.
+Use `/next` when you want one recommendation. Use `/plan` to see what is ready, scheduled for later, waiting for another task, explicitly blocked or in need of verification. Both commands run locally against the session's saved revision, even if you enabled a model provider. They make no edits.
 
 ## Example handoff
 
@@ -52,7 +52,7 @@ The graph is checked as a whole at review time. A circular dependency, self-refe
 ## How a recommendation is chosen
 
 1. Use confirmed active records in the selected project. Tasks with conflicting states or low confidence need verification. A missing, archived, stale or uncertain prerequisite cannot establish completion.
-2. A task is ready when its state is open and all recorded prerequisites are reliably done. Explicitly blocked tasks stay blocked until a new statement changes their state. General blockers and next actions are shown separately because they have no task links.
+2. A task is ready when its state is open and all recorded prerequisites are reliably done. A future [recurring task](daily.md#recurring-tasks) stays scheduled until its due date. Repeating tasks cannot be prerequisites. Explicitly blocked tasks stay blocked until a new statement changes their state. General blockers and next actions are shown separately because they have no task links.
 3. A prerequisite inherits the highest priority of open waiting work that depends on it, including indirect dependencies. Explicit blocks and uncertain tasks stop this propagation. The stored priority stays unchanged.
 4. Rank overdue and due-today work first by earliest effective deadline. Then consider effective priority, upcoming deadline, the number of distinct tasks it supports, its own priority, oldest update, title and ID. A shared dependency counts each downstream task once.
 5. Show record IDs behind each recommendation. Surface tasks unchanged for at least 30 days by showing the last update date. Show the count of unresolved project questions. Use `/questions` to read them.

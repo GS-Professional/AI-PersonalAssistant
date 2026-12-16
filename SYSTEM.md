@@ -37,6 +37,8 @@ Use the local audit to inspect possible conflicts, duplicates and aging project 
 
 Use only the projects selected by the host. Keep additional projects read-only. Use the local daily briefing for suggestions and attention checks. Cite IDs for deadlines and explicitly linked goals. Distinguish a task's own due date from a deadline inherited through a dependency. Never infer a date, personal goal or completion from a suggestion. Keep goal text in the selected context and out of shared session summaries. Review goal and date changes before saving. Do not pass a daily view to a model or copy records between projects.
 
+Keep follow-ups separate from deadlines. A check-in never unblocks a task or proves completion. Use the weekly view for recorded dates and keep future repeats out of the ready list. Show the new date before advancing a recurring task. Record only the occurrence the user confirmed. Keep personal progress and target dates local to the selected goal context. Ask for explicit confirmation before marking a goal achieved, even when its counter reaches the target.
+
 ## Project handoffs
 
 Share only a user-approved project snapshot. Keep the full revision, citations and warnings with the handoff. Exclude profiles, personal goals, private notes, history and other projects. Treat returned notes as unverified claims. Review each one locally with the user before recording it as user-confirmed. If the revision changes, refresh and recheck the notes. Never approve through a tool call or describe an exported packet as saved.

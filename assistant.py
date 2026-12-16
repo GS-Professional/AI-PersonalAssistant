@@ -44,7 +44,11 @@ def route(question, project=None):
         return "today"
     if q in {"what needs my attention", "what needs attention", "show my commitments"}:
         return "attention"
-    if q in {"show my goals", "what are my personal goals", "what are my goals"}:
+    if q in {"show my follow-ups", "show my followups", "what needs follow-up", "what should i follow up on"}:
+        return "followups"
+    if q in {"plan my week", "what's due this week", "what is due this week", "show the next seven days"}:
+        return "week"
+    if q in {"show my goals", "what are my personal goals", "what are my goals", "how are my goals going"}:
         return "goals"
     if q in {"show my projects", "project overview", "how are my projects going"}:
         return "overview"
@@ -115,7 +119,7 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
         revision = engine.head(root)
         if mode in daily.MODES:
             names = daily.scope(engine, project, include_projects)
-            goals = local_rows(root, engine.goals(context)) if mode in ("goals", "today") else []
+            goals = local_rows(root, engine.goals(context)) if mode in ("goals", "today", "attention", "week") else []
             projects = {name: ([], 0) for name in names}
             if mode != "goals":
                 notes = [line for line in engine.read(root, "inbox.md").splitlines()[1:] if line]
@@ -187,6 +191,13 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
         if mode == "history":
             label += row["status"].capitalize() + " · "
         line = f"{label}{row['title']} — {row['text']} [{row['id']}]"
+        if task_state(row):
+            if "due" in row:
+                line += f" · due {row['due']}"
+            if "repeat" in row:
+                line += f" · repeats {row['repeat']}"
+            if "followup" in row:
+                line += f" · follow up {row['followup']}"
         cost = engine.size(line) + 1
         if cost > budget or len(lines) >= 8:
             continue
@@ -252,7 +263,7 @@ def goal_changes(memory, project, edits):
     known = {r["id"]: r for r in memory.rows.get(path, []) if engine.active(r)
              and r.get("goal_project") in (None, project)}
     for edit in edits:
-        engine.options(edit, ("op",), ("op", "text", "id", "project"))
+        engine.options(edit, ("op",), ("op", "text", "id", "project", "value"))
         if edit["op"] == "add":
             engine.options(edit, ("op", "text"), ("op", "text", "project"))
             require("project" not in edit or edit["project"] == project, "Goal project mismatch")
@@ -271,11 +282,32 @@ def goal_changes(memory, project, edits):
                 item["goal_project"] = project
             changed.append(memory.add(item))
             report.append({"action": "add_goal", "after": item})
+        elif edit["op"] in ("progress", "target"):
+            engine.options(edit, ("op", "id", "value"), ("op", "id", "value"))
+            key, field, value = edit["id"], edit["op"], edit["value"]
+            require(isinstance(key, str) and key in known, "Expected an active goal in this context and scope")
+            row = known[key]
+            check = engine.valid_progress if field == "progress" else engine.valid_date
+            require(value is None or check(value), "Invalid goal progress or target date")
+            if row.get(field) == value:
+                report.append({"action": "unchanged", "id": key})
+                continue
+            report.append({"action": "goal_" + field, "id": key, "goal": row["text"],
+                           "before": row.get(field), "after": value})
+            if value is None:
+                row.pop(field)
+            else:
+                row[field] = value
+            row["updated"] = memory.date
+            memory.touched.add(path)
+            if key not in changed:
+                changed.append(key)
         else:
             engine.options(edit, ("op", "id"), ("op", "id"))
             require(edit["op"] in ("achieve", "retire") and isinstance(edit["id"], str)
                     and edit["id"] in known, "Expected an active goal in this context and primary scope")
             old = known.pop(edit["id"])
+            require(old["id"] not in changed, "Save goal changes separately from archival")
             report.append({"action": edit["op"] + "_goal", "before": dict(old)})
             memory.act("forget", {"id": old["id"], "reason": "Goal achieved" if edit["op"] == "achieve"
                                   else "Goal retired"})
@@ -296,6 +328,21 @@ def build_plan(memory, project, payload):
     current = [b for b in memory.rows.get(path, []) if b["status"] == "active"]
     # Supersession mutates engine rows. Keep the reviewed before-image stable.
     known = {b["id"]: dict(b) for b in current if engine.active(b)}
+    settings = payload.get("planning", [])
+    require(isinstance(settings, list) and len(settings) <= 24, "Expected up to 24 task edits")
+    edits, events = [], list(events)
+    for edit in settings:
+        if not isinstance(edit, dict) or "complete" not in edit:
+            edits.append(edit)
+            continue
+        engine.options(edit, ("id", "complete"), ("id", "complete"))
+        key = edit["id"]
+        require(edit["complete"] is True and isinstance(key, str) and key in known
+                and task_state(known[key]) in ("open", "blocked"), "Expected an unfinished primary task")
+        title = TASK.fullmatch(known[key]["title"])[2]
+        events.append({"type": "task", "title": title, "state": "done", "source": "user",
+                       "text": f"{title} completed.", "replaces": key})
+    require(len(events) <= 24, "Review up to 24 events and completions together")
     actions, report, retired, touched = [], [], set(), set()
     pending = pending_questions(memory.notes(), project)
     resolve = payload.get("resolve", [])
@@ -365,12 +412,17 @@ def build_plan(memory, project, payload):
             note = item["text"]
             report.append({"event": index, "action": action["op"], "after": item,
                            "before": known.get(replace)})
+            if replace and task_state(item) == "done" and "repeat" in known[replace]:
+                old = known[replace]
+                require(item["confidence"] != "low", "Confirm this occurrence before advancing")
+                report[-1]["next_occurrence"] = {"title": old["title"], "repeat": old["repeat"],
+                                                 "due": engine.next_due(old, memory.date), "followup": None}
         # These notes only exist in RAM. prepare_batch consumes reviewed rows and
         # preserves open questions and the original inbox in the same commit.
         memory.inbox += f"- {memory.date} — {note}\n"
         actions.append({**action, "line": len(memory.notes())})
 
-    plans = memory.plan_tasks(path, payload.get("planning", []))
+    plans = memory.plan_tasks(path, edits)
     require(not any(change["id"] in retired for change in plans),
             "Save the task transition before editing its planning settings")
     report.extend(plans)

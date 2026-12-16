@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Portable, single-user Markdown memory. Python 3.10+, POSIX and Git."""
 import argparse
+from calendar import monthrange
 import contextlib
 import datetime as dt
 import fcntl
@@ -22,8 +23,9 @@ SOURCES = ("user", "ai-suggested", "document")
 LEVELS = ("high", "medium", "low")
 GROUPS = ("people", "projects", "knowledge", "workflows", "sessions")
 REQUIRED = "id kind about source confidence created updated last_read status".split()
-PLAN_FIELDS = ("task_id", "priority", "depends_on", "due")
-EXTRA = "supersedes superseded_by source_ref reason goal_project".split() + list(PLAN_FIELDS)
+CADENCES = ("daily", "weekly", "monthly")
+PLAN_FIELDS = ("task_id", "priority", "depends_on", "due", "followup", "repeat", "repeat_anchor")
+EXTRA = "supersedes superseded_by source_ref reason goal_project progress target".split() + list(PLAN_FIELDS)
 TASK = re.compile(r"^Task \[(open|blocked|done)\] (.+)$")
 PRIORITIES = ("high", "normal", "low")
 ID = r"m_[a-z0-9]{6}"
@@ -198,6 +200,37 @@ def dependencies(row):
     return row.get("depends_on", "").split()
 
 
+def dated_commitment(row):
+    return task_state(row) in ("open", "blocked") and ("due" in row or "followup" in row)
+
+
+def valid_progress(value):
+    if not isinstance(value, str) or not re.fullmatch(r"(0|[1-9][0-9]{0,8})/[1-9][0-9]{0,8}", value):
+        return False
+    current, total = map(int, value.split("/"))
+    return current <= total
+
+
+def next_due(row, today):
+    """Advance one confirmed occurrence, skipping missed slots without counting them as done."""
+    require(task_state(row) == "open" and row["confidence"] != "low",
+            "Resolve blocked or uncertain repeating tasks before completing")
+    require(row["due"] <= today, "This occurrence is not due yet. Review its date first.")
+    now = dt.date.fromisoformat(today)
+    due = dt.date.fromisoformat(row["due"])
+    try:
+        if row["repeat"] == "monthly":
+            day = dt.date.fromisoformat(row["repeat_anchor"]).day
+            year, month = now.year, now.month
+            if min(day, monthrange(year, month)[1]) <= now.day:
+                year, month = year + (month == 12), month % 12 + 1
+            return dt.date(year, month, min(day, monthrange(year, month)[1])).isoformat()
+        step = 7 if row["repeat"] == "weekly" else 1
+        return (due + dt.timedelta(days=((now - due).days // step + 1) * step)).isoformat()
+    except (ValueError, OverflowError):
+        raise Refusal("Next occurrence is outside supported dates") from None
+
+
 def task_graph(rows):
     """Return current tasks and a prerequisite-first order within one project."""
     tasks = {}
@@ -207,6 +240,8 @@ def task_graph(rows):
             require(key not in tasks, "Multiple current records for one task")
             tasks[key] = row
     graph = {key: [dep for dep in dependencies(row) if dep in tasks] for key, row in tasks.items()}
+    require(not any("repeat" in tasks[dep] for deps in graph.values() for dep in deps),
+            "A repeating task cannot be a prerequisite. Use a one-time milestone.")
     try:
         return tasks, list(TopologicalSorter(graph).static_order())
     except CycleError:
@@ -223,6 +258,10 @@ def validate(b, name):
     require((b["kind"] == "goal") == name.endswith("GOALS.md"), "Goal context mismatch")
     if "goal_project" in b:
         require(b["kind"] == "goal" and slug(b["goal_project"]), "Only goals can link a project")
+    if "progress" in b:
+        require(b["kind"] == "goal" and valid_progress(b["progress"]), "Invalid goal progress")
+    if "target" in b:
+        require(b["kind"] == "goal" and valid_date(b["target"]), "Invalid goal target date")
     require((b["status"] == "archived") == name.startswith("archive/"), f"{name} archive mismatch")
     require(b["status"] != "superseded" or b.get("superseded_by"), f"{name} missing successor")
     require(not b.get("superseded_by") or b["status"] in ("superseded", "archived"),
@@ -245,6 +284,12 @@ def validate(b, name):
         require(re.fullmatch(ID, task_key(b)) and b.get("priority", "normal") in PRIORITIES,
                 "Invalid task ID or priority")
         require("due" not in b or valid_date(b["due"]), "Expected a due date in YYYY-MM-DD")
+        if "followup" in b:
+            require(task_state(b) != "done" and valid_date(b["followup"]), "Invalid follow-up date")
+        if "repeat" in b or "repeat_anchor" in b:
+            require(task_state(b) != "done" and b.get("repeat") in CADENCES and "due" in b
+                    and valid_date(b.get("repeat_anchor")) and b["repeat_anchor"] <= b["due"],
+                    "Repeating tasks need an unfinished task, cadence and due date")
         deps = dependencies(b)
         require(len(deps) <= 8 and len(set(deps)) == len(deps) and task_key(b) not in deps and
                 all(re.fullmatch(ID, d) for d in deps), "Invalid task dependencies")
@@ -408,14 +453,27 @@ class Memory:
             require(b["source"] != "ai-suggested" and active(old), "A proposal cannot replace a fact")
             require(norm(old["text"]) != norm(text), "Identical replacement")
             b["supersedes"] = old["id"]
-            if "goal_project" in old:
-                b["goal_project"] = old["goal_project"]
+            for field in ("goal_project", "progress", "target"):
+                if field in old:
+                    b[field] = old[field]
             if (group == "projects" and task_state(old) and task_state(b)
                     and norm(TASK.fullmatch(old["title"])[2]) == norm(TASK.fullmatch(b["title"])[2])):
                 b.update({k: old[k] for k in PLAN_FIELDS if k in old})
                 b["task_id"] = task_key(old)
+                if task_state(b) == "done":
+                    for field in ("followup", "repeat", "repeat_anchor"):
+                        b.pop(field, None)
             old.update(status="superseded", superseded_by=key, updated=self.date)
         self.append(name, b)
+        if old and "repeat" in old and "task_id" in b and task_state(b) == "done":
+            # Keep the completion as a history record. The new occurrence gets
+            # its own ID and the same task lineage in this single change set.
+            require(b["confidence"] != "low", "Confirm this occurrence before advancing")
+            due = next_due(old, self.date)
+            template = {k: old[k] for k in ("about", "kind", "title", "text", "confidence",
+                                             "source", "source_ref") if k in old}
+            key = self.add({**template, "group": "projects"}, old=b)
+            self.by_id[key][1].update(due=due, repeat=old["repeat"], repeat_anchor=old["repeat_anchor"])
         return key
 
     def act(self, op, data):
@@ -480,10 +538,11 @@ class Memory:
         def settings(b):
             refs = [{"id": tasks[d]["id"], "title": tasks[d]["title"]} if d in tasks
                     else {"unavailable": d} for d in dependencies(b)]
-            return {"priority": b.get("priority", "normal"), "depends_on": refs, "due": b.get("due")}
+            return {"priority": b.get("priority", "normal"), "depends_on": refs,
+                    **{k: b.get(k) for k in ("due", "repeat", "repeat_anchor", "followup")}}
 
         for edit in edits:
-            options(edit, ("id",), ("id", "priority", "depends_on", "due"))
+            options(edit, ("id",), ("id", "priority", "depends_on", "due", "repeat", "followup"))
             key = edit["id"]
             require(isinstance(key, str) and key in current and key not in seen and len(edit) > 1,
                     "Expected a unique current task ID in this project")
@@ -496,6 +555,24 @@ class Memory:
                 else:
                     require(valid_date(edit["due"]), "Expected a due date in YYYY-MM-DD")
                     b["due"] = edit["due"]
+            if "followup" in edit:
+                if edit["followup"] is None:
+                    b.pop("followup", None)
+                else:
+                    require(valid_date(edit["followup"]) and task_state(b) != "done",
+                            "Follow-up needs an unfinished task and a date")
+                    b["followup"] = edit["followup"]
+            if "repeat" in edit:
+                if edit["repeat"] is None:
+                    b.pop("repeat", None)
+                    b.pop("repeat_anchor", None)
+                else:
+                    require(edit["repeat"] in CADENCES and task_state(b) != "done", "Invalid task recurrence")
+                    b["repeat"] = edit["repeat"]
+            if "repeat" in b:
+                require("due" in b, "Set a due date for a repeating task or clear its recurrence")
+                if b["due"] != before["due"] or b["repeat"] != before["repeat"]:
+                    b["repeat_anchor"] = b["due"]
             if "priority" in edit:
                 require(edit["priority"] in PRIORITIES, "Expected high, normal or low")
                 if edit["priority"] != before["priority"]:
@@ -576,12 +653,13 @@ class Memory:
             if name.startswith("archive/") or not rows:
                 continue
             current = [b for b in rows if active(b)]
-            if (name.startswith("projects/") and current
+            if (name.startswith("projects/") and current and not any(map(dated_commitment, current))
                     and age(max([touches.get(name, "")] + [b["updated"] for b in current])) > 90):
                 for b in current:
                     actions[b["id"]] = "inactive project"
             for b in rows:
-                if active(b) and b["kind"] in ("fact", "episode") and age(max(b["last_read"], b["updated"])) > 180:
+                if (active(b) and b["kind"] in ("fact", "episode") and not dated_commitment(b)
+                        and age(max(b["last_read"], b["updated"])) > 180):
                     actions.setdefault(b["id"], "stale")
                 if "superseded_by" in b or "supersedes" not in b:
                     continue

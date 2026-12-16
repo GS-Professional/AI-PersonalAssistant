@@ -35,8 +35,12 @@ Try staging `/note Parser tests are done.` and inspecting `/review`. The preview
 | A project question | Choose relevant lookups, then return cited excerpts. A self-contained request can skip memory entirely. |
 | `/handoff [FULL_REVISION]` | Show a [portable snapshot](portability.md) of the saved primary project. Supply an earlier revision to include change counts. Staged notes remain local. |
 | `/resume` or `continue` | Present the current project handoff. The slash command always stays local. Natural language can invoke an enabled planner. |
-| `/today`, `/attention`, `/overview`, `/goals` | Read local [daily views](daily.md) across the host-selected projects. |
+| `/today`, `/week`, `/followups`, `/attention`, `/overview`, `/goals` | Read local [daily views](daily.md) across the host-selected projects. |
 | `/due ID YYYY-MM-DD` | Stage a deadline. Use `none` to clear it. |
+| `/followup ID YYYY-MM-DD` | Set a one-time check-in independent of the deadline. Use `none` to clear it. |
+| `/repeat ID weekly` | Set a [recurrence](daily.md#recurring-tasks) on a dated task. Accepts daily, weekly, monthly or none. |
+| `/complete ID` | Stage one completion. Review the next occurrence when the task repeats. |
+| `/progress ID 3/10`, `/target ID YYYY-MM-DD` | Set personal goal progress or a target date. Use `none` to clear either setting. |
 | `/goal TEXT`, `/goal-here TEXT` | Stage a personal goal or one linked to this project. |
 | `/achieve ID`, `/retire ID`, `/undo-goal` | Stage a goal archive or undo the latest staged goal change. |
 | `/audit [PAGE]`, `/related ID [PAGE]` | [Check memory quality](quality.md) and inspect supporting records locally. |
