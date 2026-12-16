@@ -40,6 +40,9 @@ Use question for unresolved issues. Never add text, sources, IDs to replace, ins
 def reference(project, context, turn, line, text):
     material = "\n".join([project, context, text])
     digest = hashlib.sha256(material.encode()).hexdigest()[:16]
+    # A random decimal run can resemble a private number. Keep all digest bits.
+    if re.search(r"\d{10}", digest):
+        digest = digest[:8] + "." + digest[8:]
     return f"t{turn}.l{line}.{digest}"
 
 

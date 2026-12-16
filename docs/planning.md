@@ -38,6 +38,7 @@ The preview shows each task's previous and proposed settings. After approval, `/
 | `/plan` or “Show my project plan” | Return the first page of unfinished tasks and recorded project context. |
 | `/plan 2` | Continue through the saved plan. The answer is limited to eight entries and 2,000 UTF-8 bytes per page. |
 | `/next` or “What should I work on next?” | Suggest the first ready task. When none is ready, show a reason or recorded context if available. |
+| `/due ID YYYY-MM-DD` | Stage a deadline for [daily planning](daily.md). Use `none` to clear it. |
 | `/priority ID high` | Stage a priority of `high`, `normal` or `low`. The default is `normal`. |
 | `/depends ID A B` | Replace the entire prerequisite list. Each ID must be a current task in this project. Up to eight distinct prerequisites are allowed. |
 | `/depends ID none` | Stage removal of all prerequisites for ID. |
@@ -53,10 +54,10 @@ The graph is checked as a whole at review time. A circular dependency, self-refe
 1. Use confirmed active records in the selected project. Tasks with conflicting states or low confidence need verification. A missing, archived, stale or uncertain prerequisite cannot establish completion.
 2. A task is ready when its state is open and all recorded prerequisites are reliably done. Explicitly blocked tasks stay blocked until a new statement changes their state. General blockers and next actions are shown separately because they have no task links.
 3. A prerequisite inherits the highest priority of open waiting work that depends on it, including indirect dependencies. Explicit blocks and uncertain tasks stop this propagation. The stored priority stays unchanged.
-4. Rank ready work by effective priority, then the number of distinct tasks it supports, its own priority, oldest update, title and ID. A shared dependency counts each downstream task once.
+4. Rank overdue and due-today work first by earliest effective deadline. Then consider effective priority, upcoming deadline, the number of distinct tasks it supports, its own priority, oldest update, title and ID. A shared dependency counts each downstream task once.
 5. Show record IDs behind each recommendation. Surface tasks unchanged for at least 30 days by showing the last update date. Show the count of unresolved project questions. Use `/questions` to read them.
 
-The compact index includes the number of open and blocked tasks when the project fits in the map. A plan reads the selected project directly, even if the map omits it. The index counts recorded states. A plan separately flags uncertain records, including uncertain completions. There are no deadlines, background reminders or automatic completions. A recommendation is advisory.
+The compact index includes the number of open and blocked tasks when the project fits in the map. A plan reads the selected project directly, even if the map omits it. The index counts recorded states. A plan separately flags uncertain records, including uncertain completions. Only explicitly saved dates count. There are no background reminders or automatic completions. A recommendation is advisory.
 
 ## Host interface
 
@@ -80,7 +81,7 @@ Omitted settings stay unchanged. An empty `depends_on` list clears prerequisites
 
 ## Storage and compatibility
 
-Planning uses optional Markdown metadata on project task blocks. The current record ID is always the edit handle. A successor retains its predecessor's logical `task_id`, priority and prerequisites. Stored `depends_on` values use space-separated logical IDs. Retrieval resolves them to current records without opening archived text. Archiving the current prerequisite leaves a visible gap until the user clears or replaces the link. Reusing the same title cannot silently satisfy that link.
+Planning uses optional Markdown metadata on project task blocks. The current record ID is always the edit handle. A successor retains its predecessor's logical `task_id`, priority, due date and prerequisites. Stored `depends_on` values use space-separated logical IDs. Retrieval resolves them to current records without opening archived text. Archiving the current prerequisite leaves a visible gap until the user clears or replaces the link. Reusing the same title cannot silently satisfy that link.
 
 Existing tasks with no planning metadata start at normal priority with no prerequisites. Use the current `mem` executable for all clients before writing planning fields. Older copies reject unknown fields. No installed copy is changed automatically. If an older index lacks the unfinished count, regenerate it with the current `mem index` after reviewing the folder.
 

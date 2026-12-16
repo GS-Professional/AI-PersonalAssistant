@@ -65,17 +65,19 @@ def select(records, ids, observations, revision):
 class Session:
     """Single-caller session. Model callbacks never receive the session or a write tool."""
 
-    def __init__(self, root, project, context="default", *, planner=None, classifier=None):
+    def __init__(self, root, project, context="default", *, planner=None, classifier=None, include_projects=()):
         self.root = Path(root).resolve()
         self.project = engine.slug(project)
         self.context = engine.slug(context)
         self._scope = (self.root, self.project, self.context)
+        self.projects = api.daily.scope(engine, self.project, include_projects)
         self._planner = planner or local_plan
         self._classifier = classifier
         self._notes = []
         self._replace = {}
         self._resolve = set()
         self._planning = {}
+        self._goals = []
         self._read = set()
         self._pending = None
         self._last = None
@@ -104,21 +106,29 @@ class Session:
     def reload(self):
         opening = self._snapshot(refresh=True)
         self.revision = opening["revision"]
-        if self._resolve or self._replace or self._planning:
+        if self._resolve or self._replace or self._planning or any(g["op"] != "add" for g in self._goals):
             opening["notice"] = "Check record IDs and question numbers again. Explicit edit targets cleared."
+        self._goals = [g for g in self._goals if g["op"] == "add"]
         self._read.clear()
         # Inbox line numbers and explicit targets belong to the old revision.
         self._resolve.clear()
         self._planning.clear()
         self._replace.clear()
+        opening.update(projects=list(self.projects), staged=self.unsaved)
         self._pending = self._last = None
         self.opening = deepcopy(opening)
         return opening
 
     def _read_tool(self, mode, query="", page=1):
-        result = api.answer(*self._scope, query, mode, include_excerpts=True, page=page)
+        result = api.answer(*self._scope, query, mode, include_excerpts=True, page=page,
+                            include_projects=self.projects[1:] if mode in api.daily.MODES else ())
         require(result["revision"] == self.revision, "Memory changed. Reload and review again.")
         return result
+
+    def _daily(self, mode, page=1):
+        # No cross-project IDs enter a checkpoint, follow-up cache or provider request.
+        self._last = None
+        return self._read_tool(mode, page=page)
 
     def _remember_result(self, result):
         self._last = deepcopy(result) if result["evidence"] else None
@@ -132,6 +142,8 @@ class Session:
         query = engine.clean(text, maximum=500)
         require(not api.extraction.SENSITIVE.search(query), "Omit sensitive data")
         route = api.route(query, self.project)
+        if route in api.daily.MODES:
+            return self._daily(route)
         if route in ("plan", "next"):
             return self._remember_result(self._read_tool(route))
         if route in ("history", "preferences"):
@@ -207,15 +219,16 @@ class Session:
 
     def _state(self):
         return (self.revision, deepcopy(self._notes), self._resolve.copy(), self._replace.copy(),
-                self._read.copy(), deepcopy(self._planning))
+                self._read.copy(), deepcopy(self._planning), deepcopy(self._goals))
 
     @property
     def unsaved(self):
-        return len(self._notes) + len(self._resolve) + len(self._planning)
+        return len(self._notes) + len(self._resolve) + len(self._planning) + len(self._goals)
 
     def discard(self):
         self._notes.clear()
         self._planning.clear()
+        self._goals.clear()
         self._resolve.clear()
         self._replace.clear()
         self._pending = None
@@ -231,8 +244,9 @@ class Session:
         require(staged == self._state(), "Session changed during classification. Review again.")
         if result["status"] == "proposed":
             proposal = result["proposal"]
-        elif self._resolve or self._planning:
-            proposal = {**scope, "events": [], "summary": f"Reviewed {self.project} work."}
+        elif self._resolve or self._planning or self._goals:
+            summary = f"Reviewed {self.project} work." if self._resolve or self._planning else "Reviewed personal goals."
+            proposal = {**scope, "events": [], "summary": summary}
         else:
             return result
         # Link a correction to its original turn, even if other notes were filtered.
@@ -242,6 +256,8 @@ class Session:
             require(len(matches) == 1, "Replacement needs a single, unambiguous claim")
             matches[0]["replaces"] = key
         proposal["resolve"] = sorted(self._resolve)
+        if self._goals:
+            proposal["goals"] = deepcopy(self._goals)
         if self._planning:
             proposal["planning"] = deepcopy(list(self._planning.values()))
             proposal["summary"] += " Reviewed task planning."
@@ -284,6 +300,10 @@ class Session:
             if command == "/priority":
                 require(len(values) == 1 and values[0] in engine.PRIORITIES, "Use /priority ID high|normal|low")
                 edit["priority"] = values[0]
+            elif command == "/due":
+                require(len(values) == 1 and (values[0] == "none" or engine.valid_date(values[0])),
+                        "Use /due ID YYYY-MM-DD or /due ID none")
+                edit["due"] = None if values[0] == "none" else values[0]
             else:
                 if values == ["none"]:
                     values = []
@@ -307,8 +327,30 @@ class Session:
             return {"status": "local", "staged": self.unsaved, "notice": "Review again before saving."}
         if command == "/discard" or api.extraction.WITHDRAW.search(line):
             return self.discard()
-        if command in ("/priority", "/depends", "/unplan"):
+        if command in ("/priority", "/depends", "/unplan", "/due"):
             return self._stage_plan(command, argument)
+        if command.removeprefix("/") in api.daily.MODES and command.startswith("/"):
+            require(not argument or argument.isdecimal(), "Use a page number only")
+            return self._daily(command[1:], int(argument or 1))
+        if command in ("/goal", "/goal-here", "/achieve", "/retire", "/undo-goal"):
+            if command == "/undo-goal":
+                require(self._goals, "No staged goal changes")
+                self._goals.pop()
+            else:
+                require(len(self._goals) < 12, "Review staged goals first")
+                if command in ("/goal", "/goal-here"):
+                    value = engine.clean(argument, maximum=300)
+                    require(not any(p.search(value) for p in (api.extraction.SENSITIVE, api.extraction.TEMPORARY,
+                                                             engine.NOISE)), "Omit sensitive or temporary content")
+                    edit = {"op": "add", "text": value}
+                    if command == "/goal-here":
+                        edit["project"] = self.project
+                else:
+                    require(re.fullmatch(engine.ID, argument), "Expected an active goal ID")
+                    edit = {"op": command[1:], "id": argument}
+                self._goals.append(edit)
+            self._pending = None
+            return {"status": "staged", "goals": deepcopy(self._goals)}
         if command in ("/next", "/plan"):
             require(not argument or (command == "/plan" and argument.isdecimal()), "Use /plan [PAGE] or /next")
             return self._remember_result(self._read_tool(command[1:], page=int(argument or 1)))
@@ -337,7 +379,7 @@ class Session:
         if command == "/notes":
             return {"status": "staged", "notes": [n["text"] for n in self._notes],
                     "replacements": self._replace.copy(), "resolve": sorted(self._resolve),
-                    "planning": deepcopy(list(self._planning.values()))}
+                    "planning": deepcopy(list(self._planning.values())), "goals": deepcopy(self._goals)}
         if command == "/reload" or phrase == "load memory":
             return self.reload()
         if command == "/review" or phrase == "save memory":
@@ -363,6 +405,10 @@ class Session:
 HELP = """Ask a project question or use /resume, /tasks, /questions, /search TERMS,
  /history TERMS or /preferences. Use /note TEXT to stage a user statement.
  /plan [PAGE] lists unfinished work. /next suggests a ready task.
+ /today, /overview, /attention and /goals read selected projects locally.
+ /due ID YYYY-MM-DD sets a deadline. Use none to clear it.
+ /goal TEXT and /goal-here TEXT stage personal and project-linked goals.
+ /achieve ID or /retire ID archives a goal after review. /undo-goal undoes staging.
  /priority ID high|normal|low and /depends ID ID... stage task settings.
  /depends ID none clears prerequisites. /unplan ID cancels staged settings.
  /replace ID NOTE links a correction. /resolve LINE stages closing an open question.
@@ -385,6 +431,9 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--root", type=Path, required=True)
     cli.add_argument("--project", required=True)
+    cli.add_argument("--include-project", action="append", default=[],
+                     help="Additional read-only project for daily views. Repeat for each project.")
+    cli.add_argument("--briefing", action="store_true", help="Show today's local shortlist on startup")
     cli.add_argument("--context", default="default")
     cli.add_argument("--provider", choices=sorted(providers.SERVICES),
                      help="Opt in to model calls. The default is offline.")
@@ -413,15 +462,17 @@ def main():
         # terminal show answers first, escaping non-printable record content.
         if interactive and "answer" in data:
             print("".join(c if c.isprintable() or c == "\n" else ascii(c)[1:-1] for c in data["answer"]))
-            if data.get("omitted") and data.get("mode") not in ("plan", "next"):
+            if data.get("omitted") and data.get("mode") not in ("plan", "next", *api.daily.MODES):
                 print("Additional matches omitted. Try a narrower lookup.")
         elif interactive and "help" in data:
             print(data["help"])
         else:
             print(json.dumps(data, ensure_ascii=True, indent=2 if interactive else None), flush=True)
 
-    session = Session(args.root, args.project, args.context, **callbacks)
+    session = Session(args.root, args.project, args.context, include_projects=args.include_project, **callbacks)
     emit({**session.opening, "provider": args.provider or "offline", "use_for": list(callbacks)})
+    if args.briefing:
+        emit(session.turn("/today"))
     if interactive:
         print(HELP)
     while True:

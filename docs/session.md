@@ -1,6 +1,6 @@
 # Project sessions
 
-Use [agent.py](../agent.py) for a conversation that spans multiple turns. Each session is bound to a private folder, one project and one SOUL context. The built-in planner uses English rules and runs offline. A host can enable [optional model adapters](providers.md) for choosing lookups and classifying selected notes.
+Use [agent.py](../agent.py) for a conversation that spans multiple turns. Each session is bound to a private folder, one writable project and one SOUL context. The host may name additional read-only projects for [daily views](daily.md). The built-in planner uses English rules and runs offline. A host can enable [optional model adapters](providers.md) for choosing lookups and classifying selected notes.
 
 ## Try a fictional handoff
 
@@ -34,6 +34,10 @@ Try staging `/note Parser tests are done.` and inspecting `/review`. The preview
 | --- | --- |
 | A project question | Choose relevant lookups, then return cited excerpts. A self-contained request can skip memory entirely. |
 | `/resume` or `continue` | Present the current project handoff. The slash command always stays local. Natural language can invoke an enabled planner. |
+| `/today`, `/attention`, `/overview`, `/goals` | Read local [daily views](daily.md) across the host-selected projects. |
+| `/due ID YYYY-MM-DD` | Stage a deadline. Use `none` to clear it. |
+| `/goal TEXT`, `/goal-here TEXT` | Stage a personal goal or one linked to this project. |
+| `/achieve ID`, `/retire ID`, `/undo-goal` | Stage a goal archive or undo the latest staged goal change. |
 | `/tasks` | Show current open tasks, blockers and next actions. |
 | `/plan [PAGE]`, `/next` | [Rank saved work](planning.md) or suggest one ready task using local rules. |
 | `/priority ID high`, `/depends ID A B`, `/unplan ID` | Stage a priority, set the full prerequisite list or cancel staged settings for one task. |
@@ -49,7 +53,7 @@ Try staging `/note Parser tests are done.` and inspecting `/review`. The preview
 | `/review` or `save memory` | Prepare a preview including changes, conflicts, skipped notes and read IDs. |
 | `/save` | In an interactive terminal, ask for approval of the current preview. |
 | `/local` | Disable model callbacks until exit. Keep staged notes, clear the last result and require a fresh review. |
-| `/reload` or `load memory` | Refresh the pinned revision. Retain notes and clear old edit targets, staged task settings, question numbers, read IDs and approvals. |
+| `/reload` or `load memory` | Refresh the pinned revision. Retain notes and new goal text. Clear goal archive targets, old edit targets, staged task settings, question numbers, read IDs and approvals. |
 | `/quit` | Exit without saving. |
 
 For example, suppose question 2 asks whether TSV should replace CSV, whose active ID is `m_k3f9qa`. Once the user confirms that decision, stage both changes together.

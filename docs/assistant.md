@@ -21,6 +21,7 @@ python3 assistant.py --root "$VAULT" --project atlas --context work questions
 | `tasks` | Open and blocked tasks plus current blocker and next-action records. Completed tasks remain available in resume. |
 | `plan --page 1` | [Rank unfinished tasks](planning.md) using confirmed priority and dependency settings. |
 | `next` | Recommend a ready task with supporting IDs, or explain why none is ready. |
+| `today`, `overview`, `attention`, `goals` | [Daily views](daily.md) can read additional projects with repeated `--include-project` flags. |
 | `questions` | Numbered unresolved inbox items explicitly tagged for this project. No other inbox text is returned. |
 | `preferences` | Active preferences in the chosen SOUL. Subject files are shared between contexts. |
 | `ask QUESTION` | A small English rule set selects a lookup or skips memory. Use an explicit mode if the wording is ambiguous. |
@@ -88,4 +89,4 @@ A successful save returns the committed revision, new session ID, changed block 
 
 Review validates changes in memory. Save rechecks under the exclusive vault lock. The digest covers the proposal, displayed changes, resolved folder, date, selected project and context, and current Git revision. A stale or modified proposal requires a fresh review. The digest detects changes. Anyone able to run both commands can generate it, so the host must enforce human consent and keep the save command away from untrusted model output. It is not authentication.
 
-The host should expose only the reads appropriate to the current task. For a broad personal question, choose the appropriate scope deliberately. This first assistant layer handles one project and the chosen profile. It does not send messages, schedule actions, execute workflows or connect to a live AI provider.
+The host should expose only the reads appropriate to the current task. For a broad personal question, choose the appropriate scope deliberately. Each checkpoint targets the primary project and selected context. [Daily views and goal edits](daily.md#host-interface) use explicit scopes. It does not send messages, schedule actions, execute workflows or connect to a live AI provider.

@@ -17,13 +17,13 @@ import sys
 import tempfile
 import time
 
-KINDS = ("identity", "preference", "fact", "decision", "procedure", "episode")
+KINDS = ("identity", "preference", "fact", "decision", "procedure", "episode", "goal")
 SOURCES = ("user", "ai-suggested", "document")
 LEVELS = ("high", "medium", "low")
 GROUPS = ("people", "projects", "knowledge", "workflows", "sessions")
 REQUIRED = "id kind about source confidence created updated last_read status".split()
-PLAN_FIELDS = ("task_id", "priority", "depends_on")
-EXTRA = "supersedes superseded_by source_ref reason".split() + list(PLAN_FIELDS)
+PLAN_FIELDS = ("task_id", "priority", "depends_on", "due")
+EXTRA = "supersedes superseded_by source_ref reason goal_project".split() + list(PLAN_FIELDS)
 TASK = re.compile(r"^Task \[(open|blocked|done)\] (.+)$")
 PRIORITIES = ("high", "normal", "low")
 ID = r"m_[a-z0-9]{6}"
@@ -78,9 +78,20 @@ def soul(context):
     return "SOUL.md" if context == "default" else f"contexts/{slug(context)}/SOUL.md"
 
 
+def goals(context):
+    return soul(context).replace("SOUL.md", "GOALS.md")
+
+
+def valid_date(value):
+    try:
+        return isinstance(value, str) and dt.date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
+
+
 def owner(path):
     name = path.removeprefix("archive/")
-    return "self" if name.endswith("SOUL.md") else Path(name).stem
+    return "self" if name.endswith(("SOUL.md", "GOALS.md")) else Path(name).stem
 
 
 def subject(value):
@@ -209,6 +220,9 @@ def validate(b, name):
             and b["confidence"] in LEVELS and b["status"] in ("active", "superseded", "stale", "archived"),
             f"{name} invalid metadata")
     require(slug(b["about"]) == owner(name), f"{name} subject mismatch")
+    require((b["kind"] == "goal") == name.endswith("GOALS.md"), "Goal context mismatch")
+    if "goal_project" in b:
+        require(b["kind"] == "goal" and slug(b["goal_project"]), "Only goals can link a project")
     require((b["status"] == "archived") == name.startswith("archive/"), f"{name} archive mismatch")
     require(b["status"] != "superseded" or b.get("superseded_by"), f"{name} missing successor")
     require(not b.get("superseded_by") or b["status"] in ("superseded", "archived"),
@@ -230,6 +244,7 @@ def validate(b, name):
                 "Planning fields require a project task")
         require(re.fullmatch(ID, task_key(b)) and b.get("priority", "normal") in PRIORITIES,
                 "Invalid task ID or priority")
+        require("due" not in b or valid_date(b["due"]), "Expected a due date in YYYY-MM-DD")
         deps = dependencies(b)
         require(len(deps) <= 8 and len(set(deps)) == len(deps) and task_key(b) not in deps and
                 all(re.fullmatch(ID, d) for d in deps), "Invalid task dependencies")
@@ -267,6 +282,11 @@ def available(root, history=True, context=None):
             yield soul(p.parent.name)
     else:
         yield soul(context)
+    for path in [root / "GOALS.md", *sorted(root.glob("contexts/*/GOALS.md"))]:
+        name = path.relative_to(root).as_posix()
+        if (context is None or name == goals(context)) and path.exists():
+            require(name == "GOALS.md" or name == goals(path.parent.name), "Invalid goal context")
+            yield name
     for group in GROUPS:
         if group == "sessions" and not history:
             continue
@@ -276,10 +296,11 @@ def available(root, history=True, context=None):
         for p in sorted((root / "archive").rglob("*.md")):
             name = p.relative_to(root).as_posix()
             target = name.removeprefix("archive/")
-            if target.endswith("SOUL.md"):
-                if context is not None and target != soul(context):
+            if target.endswith(("SOUL.md", "GOALS.md")):
+                scope_file = goals if target.endswith("GOALS.md") else soul
+                if context is not None and target != scope_file(context):
                     continue
-                require(target == "SOUL.md" or target == soul(p.parent.name), "Invalid archived context")
+                require(target in (scope_file("default"), scope_file(p.parent.name)), "Invalid archived context")
             else:
                 require(target == subject(target[:-3]), "Invalid archive path")
             yield name
@@ -335,8 +356,9 @@ class Memory:
     def get(self, key, editable=False):
         require(key in self.by_id, "Unknown block id")
         name, b = self.by_id[key]
-        if name.endswith("SOUL.md"):
-            require(name.removeprefix("archive/") == soul(self.context), "Select the correct context")
+        if name.endswith(("SOUL.md", "GOALS.md")):
+            require(name.removeprefix("archive/") in (soul(self.context), goals(self.context)),
+                    "Select the correct context")
         if editable:
             require(b["status"] == "active", "Inactive block")
             require(not name.startswith("sessions/"), "Sessions are append-only")
@@ -356,10 +378,13 @@ class Memory:
         group = data.get("group") or {
             "identity": "core", "preference": "core" if about == "self" else "people",
             "fact": "knowledge", "decision": "projects", "procedure": "workflows",
-            "episode": "sessions"
+            "episode": "sessions", "goal": "goals"
         }[kind]
-        require(group in (*GROUPS, "core"), "Invalid group")
-        if group == "core":
+        require(group in (*GROUPS, "core", "goals"), "Invalid group")
+        if group == "goals":
+            require(kind == "goal" and about == "self", "Personal goals require self")
+            name = goals(self.context)
+        elif group == "core":
             require(about == "self" and kind in ("identity", "preference"), "Core needs self identity or preference")
             name = soul(self.context)
         else:
@@ -377,10 +402,14 @@ class Memory:
                  created=self.date, updated=self.date, last_read=self.date, status="active")
         if data.get("source_ref"):
             b["source_ref"] = data["source_ref"]
+        if kind == "goal" and data.get("goal_project"):
+            b["goal_project"] = slug(data["goal_project"])
         if old:
             require(b["source"] != "ai-suggested" and active(old), "A proposal cannot replace a fact")
             require(norm(old["text"]) != norm(text), "Identical replacement")
             b["supersedes"] = old["id"]
+            if "goal_project" in old:
+                b["goal_project"] = old["goal_project"]
             if (group == "projects" and task_state(old) and task_state(b)
                     and norm(TASK.fullmatch(old["title"])[2]) == norm(TASK.fullmatch(b["title"])[2])):
                 b.update({k: old[k] for k in PLAN_FIELDS if k in old})
@@ -408,6 +437,8 @@ class Memory:
         self.touched.add(name)
         if op == "supersede":
             group = "core" if name.endswith("SOUL.md") else name.split("/")[0]
+            if b["kind"] == "goal":
+                group = "goals"
             return self.add({**data, "group": group, "kind": b["kind"], "about": b["about"],
                              "title": data.get("title")}, old=b)
         if op == "forget":
@@ -449,16 +480,22 @@ class Memory:
         def settings(b):
             refs = [{"id": tasks[d]["id"], "title": tasks[d]["title"]} if d in tasks
                     else {"unavailable": d} for d in dependencies(b)]
-            return {"priority": b.get("priority", "normal"), "depends_on": refs}
+            return {"priority": b.get("priority", "normal"), "depends_on": refs, "due": b.get("due")}
 
         for edit in edits:
-            options(edit, ("id",), ("id", "priority", "depends_on"))
+            options(edit, ("id",), ("id", "priority", "depends_on", "due"))
             key = edit["id"]
             require(isinstance(key, str) and key in current and key not in seen and len(edit) > 1,
                     "Expected a unique current task ID in this project")
             seen.add(key)
             b = current[key]
             before = settings(b)
+            if "due" in edit:
+                if edit["due"] is None:
+                    b.pop("due", None)
+                else:
+                    require(valid_date(edit["due"]), "Expected a due date in YYYY-MM-DD")
+                    b["due"] = edit["due"]
             if "priority" in edit:
                 require(edit["priority"] in PRIORITIES, "Expected high, normal or low")
                 if edit["priority"] != before["priority"]:
@@ -566,7 +603,7 @@ class Memory:
                  f"Inbox {notes} ({unresolved} open) | review {len(self.maintenance())} | oversized {len(self.oversized())}"]
         entries = []
         for name in sorted(self.rows):
-            if name.startswith(("archive/", "sessions/", "contexts/")) or name == "SOUL.md":
+            if name.startswith(("archive/", "sessions/", "contexts/")) or name in ("SOUL.md", "GOALS.md"):
                 continue
             rows = [b for b in self.rows[name] if active(b)]
             if rows:

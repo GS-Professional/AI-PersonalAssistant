@@ -13,8 +13,9 @@ def description(row, title):
     return re.sub(label, "", text, flags=re.I) or text
 
 
-def recommend(engine, rows, mode, page, questions):
-    """Rank actionable tasks and explain dependencies with current evidence IDs."""
+def analyze(engine, rows, questions, today=None):
+    """Compute the full dependency graph before applying any display limits."""
+    today = today or engine.dt.date.today().isoformat()
     tasks, order = engine.task_graph(rows)
     priorities = engine.PRIORITIES
     priority = {k: priorities.index(t.get("priority", "normal")) for k, t in tasks.items()}
@@ -44,10 +45,15 @@ def recommend(engine, rows, mode, page, questions):
                 downstream[dep].add(key)
                 downstream[dep].update(downstream[key])
     effective = {k: min([priority[k]] + [priority[d] for d in downstream[k]]) for k in remaining}
+    due_source = {k: min((d for d in {k} | downstream[k] if "due" in tasks[d]),
+                         key=lambda d: (tasks[d]["due"], d != k, d), default=None)
+                  for k in remaining}
+    deadlines = {k: tasks[d]["due"] if d else None for k, d in due_source.items()}
     buckets = ("ready", "review", "blocked", "waiting")
 
     def rank(k):
-        return (buckets.index(groups[k]), effective[k], -len(downstream[k]), priority[k],
+        return (buckets.index(groups[k]), *urgency(deadlines[k], today), effective[k], deadlines[k] or "z",
+                -len(downstream[k]), priority[k],
                 tasks[k]["updated"], engine.norm(tasks[k]["title"]), k)
 
     counts = {g: sum(s == g for s in groups.values()) for g in buckets}
@@ -66,6 +72,12 @@ def recommend(engine, rows, mode, page, questions):
         deps = engine.dependencies(row)
         refs = [tasks[d]["id"] for d in deps if d in tasks]
         reasons = [priorities[priority[key]] + " priority"]
+        if row.get("due"):
+            reasons.append(f"due {row['due']}")
+        if due_source[key] and due_source[key] != key:
+            deadline_id = tasks[due_source[key]]["id"]
+            refs.append(deadline_id)
+            reasons.append(f"needed for [{deadline_id}] due {deadlines[key]}")
         if effective[key] < priority[key]:
             cause = min(downstream[key], key=lambda k: (priority[k], tasks[k]["id"]))
             cause_id = tasks[cause]["id"]
@@ -88,9 +100,10 @@ def recommend(engine, rows, mode, page, questions):
                 reasons.append(f"{label} [{tasks[d]['id']}]")
         if engine.age(row["updated"]) >= REVIEW_DAYS:
             reasons.append(f"last updated {row['updated']}")
-        label = "Suggested next" if not items and group == "ready" else group.capitalize()
+        label = group.capitalize()
         line = f"{label} · {title} [{row['id']}] — {description(row, title)}\n  " + ", ".join(reasons)
-        add(row, group, line, refs, priority=priorities[priority[key]],
+        add(row, group, line, refs, priority=priorities[priority[key]], due=row.get("due"),
+            effective_due=deadlines[key], updated=row["updated"], title=title,
             effective_priority=priorities[effective[key]], downstream=len(downstream[key]))
 
     # Preserve explicit next actions and general blockers without guessing task links.
@@ -101,6 +114,18 @@ def recommend(engine, rows, mode, page, questions):
                 prefix = "Uncertain · " if row["confidence"] == "low" else ""
                 add(row, "context", f"{prefix}Recorded {title.lower()} · {row['text']} [{row['id']}]")
 
+    return counts, items, cited
+
+
+def urgency(deadline, today):
+    return (0, deadline) if deadline and deadline <= today else (1, "")
+
+
+def recommend(engine, rows, mode, page, questions):
+    """Rank actionable tasks and explain dependencies with current evidence IDs."""
+    counts, items, cited = analyze(engine, rows, questions)
+    if items and items[0]["group"] == "ready":
+        items[0]["line"] = items[0]["line"].replace("Ready ·", "Suggested next ·", 1)
     summary = (f"{counts['ready']} ready, {counts['waiting']} waiting, {counts['blocked']} blocked, "
                f"{counts['review']} to verify, {counts['done']} done.")
     if questions:
@@ -128,6 +153,6 @@ def recommend(engine, rows, mode, page, questions):
         lines.append(f"Continue with /plan {page + 1}.")
     evidence = [{k: cited[ref][k] for k in ("id", "source", "confidence", "updated")}
                 for ref in dict.fromkeys(ref for item in selected for ref in item["refs"])]
-    return {"status": "found" if tasks or items or questions else "not_stored",
+    return {"status": "found" if items or counts["done"] or questions else "not_stored",
             "counts": counts, "items": selected, "page": page, "pages": len(pages),
             "answer": "\n".join(lines), "evidence": evidence, "omitted": len(items) - len(selected)}

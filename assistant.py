@@ -11,6 +11,7 @@ from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
+import daily
 import extraction
 import planning
 
@@ -36,6 +37,14 @@ def words(text):
 def route(question, project=None):
     """Small local fallback. A host can explicitly select a mode for other languages."""
     q = engine.norm(question).rstrip("?!.,")
+    if q in {"plan my day", "what should i work on today", "what should i do today", "today's plan"}:
+        return "today"
+    if q in {"what needs my attention", "what needs attention", "show my commitments"}:
+        return "attention"
+    if q in {"show my goals", "what are my personal goals", "what are my goals"}:
+        return "goals"
+    if q in {"show my projects", "project overview", "how are my projects going"}:
+        return "overview"
     if project:
         q = re.sub(r" (?:on|for|in) (?:the )?" + re.escape(project) + r"(?: project)?$", "", q)
     if q in {"resume", "continue", "pick up where we left off"} or re.search(
@@ -87,11 +96,12 @@ def pending_questions(notes, project):
     return result
 
 
-def answer(root, project, context, question="", mode="auto", *, include_excerpts=False, page=1):
+def answer(root, project, context, question="", mode="auto", *, include_excerpts=False, page=1, include_projects=()):
     """Return bounded extractive evidence for one project or one chosen SOUL."""
     path = engine.subject("projects/" + engine.slug(project))
     profile = engine.soul(context)
-    require(mode in {"auto", "resume", "tasks", "plan", "next", "search", "preferences", "history", "skip", "questions"},
+    require(mode in {"auto", "resume", "tasks", "plan", "next", "search", "preferences", "history", "skip", "questions",
+                     *daily.MODES},
             "Unknown mode")
     if mode == "auto":
         mode = route(question, project)
@@ -105,6 +115,17 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
         require(engine.file_at(root, profile).exists(), "Unknown context")
         require(not engine.git(root, "status", "--porcelain"), "Review uncommitted edits before recall.")
         revision = engine.head(root)
+        if mode in daily.MODES:
+            names = daily.scope(engine, project, include_projects)
+            goals = local_rows(root, engine.goals(context)) if mode in ("goals", "today") else []
+            projects = {name: ([], 0) for name in names}
+            if mode != "goals":
+                notes = [line for line in engine.read(root, "inbox.md").splitlines()[1:] if line]
+                for name in names:
+                    rows = local_rows(root, engine.subject("projects/" + name))
+                    projects[name] = (rows, len(pending_questions(notes, name)))
+            result = daily.agenda(engine, projects, goals, mode, page, engine.dt.date.today().isoformat())
+            return {**result, "context": context, "projects": list(names), "revision": revision}
         if mode == "questions":
             notes = [line for line in engine.read(root, "inbox.md").splitlines()[1:] if line]
             pending = pending_questions(notes, project)
@@ -208,10 +229,49 @@ def topic(title):
     return ("task", engine.norm(match[2])) if match else ("claim", engine.norm(title))
 
 
+def goal_changes(memory, project, edits):
+    """Personal goals are local user actions outside any model classification."""
+    require(isinstance(edits, list) and len(edits) <= 12, "Expected up to 12 goal edits")
+    path = engine.goals(memory.context)
+    report, changed = [], []
+    known = {r["id"]: r for r in memory.rows.get(path, []) if engine.active(r)
+             and r.get("goal_project") in (None, project)}
+    for edit in edits:
+        engine.options(edit, ("op",), ("op", "text", "id", "project"))
+        if edit["op"] == "add":
+            engine.options(edit, ("op", "text"), ("op", "text", "project"))
+            require("project" not in edit or edit["project"] == project, "Goal project mismatch")
+            text = engine.clean(edit["text"], maximum=300)
+            require(not any(pattern.search(text) for pattern in
+                            (extraction.SENSITIVE, extraction.TEMPORARY, extraction.WITHDRAW, engine.NOISE)),
+                    "Omit sensitive, temporary or withdrawn content")
+            duplicate = next((r for r in known.values() if engine.norm(r["text"]) == engine.norm(text)), None)
+            if duplicate:
+                require(duplicate.get("goal_project") == edit.get("project"), "Goal already recorded with another scope")
+                report.append({"action": "unchanged", "id": duplicate["id"]})
+                continue
+            item = {"kind": "goal", "source": "user", "about": "self", "text": text,
+                    "confidence": "high", "title": text[:100]}
+            if "project" in edit:
+                item["goal_project"] = project
+            changed.append(memory.add(item))
+            report.append({"action": "add_goal", "after": item})
+        else:
+            engine.options(edit, ("op", "id"), ("op", "id"))
+            require(edit["op"] in ("achieve", "retire") and isinstance(edit["id"], str)
+                    and edit["id"] in known, "Expected an active goal in this context and primary scope")
+            old = known.pop(edit["id"])
+            report.append({"action": edit["op"] + "_goal", "before": dict(old)})
+            memory.act("forget", {"id": old["id"], "reason": "Goal achieved" if edit["op"] == "achieve"
+                                  else "Goal retired"})
+            changed.append(old["id"])
+    return report, changed
+
+
 def build_plan(memory, project, payload):
     """Translate reviewed events into the same actions used by mem consolidate."""
     engine.options(payload, ("revision", "project", "context", "summary", "events"),
-                   ("revision", "project", "context", "summary", "events", "read", "resolve", "planning"))
+                   ("revision", "project", "context", "summary", "events", "read", "resolve", "planning", "goals"))
     require(payload["revision"] == engine.head(memory.root), "Stale revision. Reload before review.")
     require(payload["project"] == project and payload["context"] == memory.context, "Scope mismatch")
     events = payload["events"]
@@ -292,9 +352,10 @@ def build_plan(memory, project, payload):
     require(not engine.NOISE.search(summary), "Omit assistant operating state from the summary")
     batch = {"actions": actions, "summary": summary, "context": memory.context,
              "revision": payload["revision"], "read": sorted(set(read) - retired)}
-    if path in memory.rows or any(a["op"] == "add" for a in actions):
+    goal_report, goal_ids = goal_changes(memory, project, payload.get("goals", []))
+    if (path in memory.rows and (actions or plans or not goal_report)) or any(a["op"] == "add" for a in actions):
         batch["project"] = project
-    return batch, report
+    return batch, report + goal_report, goal_ids
 
 
 def checkpoint(root, project, context, payload, *, approval=None):
@@ -305,7 +366,7 @@ def checkpoint(root, project, context, payload, *, approval=None):
         require(not engine.git(root, "status", "--porcelain"), "Working tree changed. Reconcile first.")
         memory = engine.Memory(root, context)
         memory.check()
-        batch, report = build_plan(memory, project, payload)
+        batch, report, goal_ids = build_plan(memory, project, payload)
         session, changes, _ = engine.prepare_batch(memory, batch)
         files = memory.changes()
         review = {"project": project, "context": context, "revision": batch["revision"],
@@ -319,6 +380,7 @@ def checkpoint(root, project, context, payload, *, approval=None):
         revision = engine.commit(root, files, f"checkpoint {session} {project}", report=False)
         changed_ids = [b["id"] for _, _, b in changes]
         changed_ids.extend(item["id"] for item in report if item["action"] == "plan")
+        changed_ids.extend(goal_ids)
         return {"status": "saved", "revision": revision, "session": session,
                 "records": changed_ids, "inbox_remaining": len(memory.notes())}
 
@@ -401,6 +463,10 @@ def main():
     cli.add_argument("--context", default="default")
     commands = cli.add_subparsers(dest="command", required=True)
     commands.add_parser("plan").add_argument("--page", type=int, default=1)
+    for mode in daily.MODES:
+        view = commands.add_parser(mode)
+        view.add_argument("--include-project", action="append", default=[])
+        view.add_argument("--page", type=int, default=1)
     for op in ("resume", "tasks", "next", "preferences", "questions", "review", "draft", "packet", "confirm"):
         commands.add_parser(op)
     ask = commands.add_parser("ask")
@@ -424,7 +490,8 @@ def main():
         elif args.command == "ask":
             result = answer(*scope, args.question, args.mode)
         else:
-            result = answer(*scope, mode=args.command, page=getattr(args, "page", 1))
+            result = answer(*scope, mode=args.command, page=getattr(args, "page", 1),
+                            include_projects=getattr(args, "include_project", []))
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     except (engine.Refusal, engine.Empty, OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as exc:
