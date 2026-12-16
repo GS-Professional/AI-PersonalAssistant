@@ -2,7 +2,7 @@
 
 Resume a project in a fresh conversation, check the reason behind a decision and track what remains open. **mem** stores portable Markdown records. **assistant.py** selects evidence, tracks tasks and prepares changes for review. **agent.py** connects these operations in a multi-turn session. All three run locally with Python and Git.
 
-[Agent session](docs/session.md) · [Task planning](docs/planning.md) · [Daily briefing](docs/daily.md) · [Optional models](docs/providers.md) · [Conversation drafts](docs/conversation.md) · [Project assistant](docs/assistant.md) · [Agent instructions](SYSTEM.md) · [Command reference](docs/commands.md) · [Design decisions](docs/design.md) · [Synthetic tests](tests/test_memory.py)
+[Agent session](docs/session.md) · [Task planning](docs/planning.md) · [Daily briefing](docs/daily.md) · [Memory review](docs/quality.md) · [Optional models](docs/providers.md) · [Conversation drafts](docs/conversation.md) · [Project assistant](docs/assistant.md) · [Agent instructions](SYSTEM.md) · [Command reference](docs/commands.md) · [Design decisions](docs/design.md) · [Synthetic tests](tests/test_memory.py)
 
 ## What it remembers
 
@@ -30,6 +30,8 @@ Ask “What is blocked and why did we choose CSV?” The local planner can look 
 **What should I work on next?** If a high-priority release needs a parser and the parser needs sample files, `/next` can recommend collecting the samples first. It explains the dependency and cites the saved records. Use `/plan` to see what can start, what is waiting and which tasks need clarification. [Try the planning example](docs/planning.md#example-handoff).
 
 **Plan my day.** Use `/today` for up to three ready tasks across selected projects. Use `/attention` for upcoming work due today, missed dates and blockers. A session can read additional projects with `--include-project` while keeping edits in its primary project and selected goal context. [See a two-project example](docs/daily.md#how-the-shortlist-works).
+
+**Can I trust this answer?** If two records give different timeouts for the same reader, `/audit` can show the conflicting values side by side. Use `/related ID` to inspect dependencies, sources and shared terms. [Review and consolidate records](docs/quality.md) after checking the evidence.
 
 **Offline by default.** The optional [model adapters](docs/providers.md) let you delegate evidence selection, classification of staged excerpts at review, or both. An external provider can see the data for the selected role. The session constructs answers from local records and keeps approval and Git writes local. Use `/local` to disable model calls for the rest of a session.
 
@@ -88,6 +90,7 @@ python3 -m unittest discover -s tests -v
 | Agent session | Multi-step retrieval, cited answers, conflict resolution and reviewed saves | Implemented, experimental |
 | Project planning | Local task ranking, prerequisites, blocked work, unfinished counts and reviewed settings | Implemented, synthetic checks only |
 | Daily planning | Cross-project shortlist, task deadlines, context-specific goals and attention checks | Implemented, synthetic checks only |
+| Memory review | Conflict and duplicate checks, related records, reviewed archival, freshness and cold recall checks | Implemented, synthetic checks only |
 | Model adapters | OpenAI, Anthropic, Gemini, Z.ai, DeepSeek, Ollama and compatible Chat Completions endpoints | Implemented, synthetic checks only |
 | Live provider evaluation | Check model behavior, latency, costs and retrieval quality on authorized fixtures | Deferred |
 | Real evaluation | User-approved workloads, cross-agent handoff, missed memories and privacy review | Deferred |

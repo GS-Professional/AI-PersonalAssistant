@@ -559,6 +559,12 @@ class Memory:
             if name.startswith("projects/"):
                 task_graph(rows)
 
+    def mark_stale(self, key):
+        name, b = self.get(key)
+        require(active(b) and b["kind"] in ("fact", "episode"), "Only active facts and episodes can age")
+        b.update(status="stale", updated=self.date)
+        self.touched.add(name)
+
     def maintenance(self):
         actions = {}
         touches = {}
@@ -965,8 +971,7 @@ def dispatch(root, a):
             print(key, reason, name)
             if a.apply:
                 if reason == "stale":
-                    b.update(status="stale", updated=mem.date)
-                    mem.touched.add(name)
+                    mem.mark_stale(key)
                 else:
                     mem.archive(key, reason)
         if not a.apply:

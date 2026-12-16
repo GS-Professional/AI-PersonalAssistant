@@ -38,6 +38,9 @@ Try staging `/note Parser tests are done.` and inspecting `/review`. The preview
 | `/due ID YYYY-MM-DD` | Stage a deadline. Use `none` to clear it. |
 | `/goal TEXT`, `/goal-here TEXT` | Stage a personal goal or one linked to this project. |
 | `/achieve ID`, `/retire ID`, `/undo-goal` | Stage a goal archive or undo the latest staged goal change. |
+| `/audit [PAGE]`, `/related ID [PAGE]` | [Check memory quality](quality.md) and inspect supporting records locally. |
+| `/keep KEEP_ID ARCHIVE_ID` | Stage archival of one member of a flagged pair. |
+| `/stale ID`, `/verify ID`, `/undo-check` | Stage fact maintenance or cancel the latest staged maintenance action. |
 | `/tasks` | Show current open tasks, blockers and next actions. |
 | `/plan [PAGE]`, `/next` | [Rank saved work](planning.md) or suggest one ready task using local rules. |
 | `/priority ID high`, `/depends ID A B`, `/unplan ID` | Stage a priority, set the full prerequisite list or cancel staged settings for one task. |
@@ -53,7 +56,7 @@ Try staging `/note Parser tests are done.` and inspecting `/review`. The preview
 | `/review` or `save memory` | Prepare a preview including changes, conflicts, skipped notes and read IDs. |
 | `/save` | In an interactive terminal, ask for approval of the current preview. |
 | `/local` | Disable model callbacks until exit. Keep staged notes, clear the last result and require a fresh review. |
-| `/reload` or `load memory` | Refresh the pinned revision. Retain notes and new goal text. Clear goal archive targets, old edit targets, staged task settings, question numbers, read IDs and approvals. |
+| `/reload` or `load memory` | Refresh the pinned revision. Retain notes and new goal text. Clear maintenance actions, goal archive targets, old edit targets, staged task settings, question numbers, read IDs and approvals. |
 | `/quit` | Exit without saving. |
 
 For example, suppose question 2 asks whether TSV should replace CSV, whose active ID is `m_k3f9qa`. Once the user confirms that decision, stage both changes together.

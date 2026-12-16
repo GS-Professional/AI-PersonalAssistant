@@ -74,6 +74,10 @@ Maintenance is a review operation. It proposes marking facts and episodes stale 
 
 The [session runtime](session.md) pins a revision, reads the selected SOUL and projects only the selected subject's row from the index into the opening response. A planner can request current project evidence or choose records for an answer. It cannot submit edits. The session separates note classification, review and the trusted approval callback. The memory engine retains responsibility for the final revision check and commit.
 
+## Memory quality
+
+The [primary-project review](quality.md) groups similar statements before comparing their values. New claims that may conflict are held for review. Existing records stay intact until the user explicitly chooses a resolution. Relationship suggestions are computed on demand. The [cold recall checks](../tests/test_recall.py) exercise retrieval on a clean local clone.
+
 ## What comes next
 
 1. Evaluate the [conversation adapter](conversation.md) with an authorized model host. Compare the same selected notes against local rules and measure missed claims, false memories and incorrect replacements. Keep side effects behind explicit permissions.

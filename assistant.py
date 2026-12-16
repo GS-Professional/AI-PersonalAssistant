@@ -14,6 +14,7 @@ from pathlib import Path
 import daily
 import extraction
 import planning
+import quality
 
 # Import the trusted sibling CLI, never executable code from a supplied memory root.
 _loader = SourceFileLoader("memory_engine", str(Path(__file__).resolve().with_name("mem")))
@@ -37,6 +38,8 @@ def words(text):
 def route(question, project=None):
     """Small local fallback. A host can explicitly select a mode for other languages."""
     q = engine.norm(question).rstrip("?!.,")
+    if q in {"audit memory", "review memory quality", "check for conflicting memories", "review project memory"}:
+        return "audit"
     if q in {"plan my day", "what should i work on today", "what should i do today", "today's plan"}:
         return "today"
     if q in {"what needs my attention", "what needs attention", "show my commitments"}:
@@ -74,11 +77,6 @@ def priority(row):
         title, {"blocked": 2, "open": 4, "done": 7}.get(task_state(row), 5 if row["kind"] == "decision" else 6))
 
 
-def score(row, terms):
-    title, text = words(row["title"]), words(row["text"])
-    return 3 * len(terms & title) + len(terms & (text - title))
-
-
 def local_rows(root, name):
     if not engine.file_at(root, name).exists():
         return []
@@ -101,7 +99,7 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
     path = engine.subject("projects/" + engine.slug(project))
     profile = engine.soul(context)
     require(mode in {"auto", "resume", "tasks", "plan", "next", "search", "preferences", "history", "skip", "questions",
-                     *daily.MODES},
+                     "audit", "related", *daily.MODES},
             "Unknown mode")
     if mode == "auto":
         mode = route(question, project)
@@ -133,6 +131,13 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
                     "status": "found" if pending else "not_stored", "questions": pending}
         name = profile if mode == "preferences" else path
         rows = local_rows(root, name)
+        if mode in ("audit", "related"):
+            questions = 0
+            if mode == "audit":
+                notes = [line for line in engine.read(root, "inbox.md").splitlines()[1:] if line]
+                questions = len(pending_questions(notes, project))
+            result = quality.inspect(engine, rows, mode, question, page, questions)
+            return {**result, "project": project, "context": context, "revision": revision, "mode": mode}
         if mode in ("plan", "next"):
             notes = [line for line in engine.read(root, "inbox.md").splitlines()[1:] if line]
             result = planning.recommend(engine, rows, mode, page, len(pending_questions(notes, project)))
@@ -142,6 +147,11 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
             rows = [r for r in rows if r["status"] != "active" and r["source"] != "ai-suggested"]
         else:
             rows = [r for r in rows if engine.active(r)]
+    contested = set()
+    if mode in ("search", "resume"):
+        for left, right, (kind, _) in quality.issues(engine, rows):
+            if kind == "conflict":
+                contested.update((left["id"], right["id"]))
     terms = words(question) - SKIP_WORDS - words(project)
     rows.reverse()  # Last entry wins a date tie in display order only.
     rows.sort(key=lambda r: r["updated"], reverse=True)
@@ -160,8 +170,9 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
             rows = [r for r in rows if r["kind"] == "decision"]
             terms -= {"decide", "decided", "decision", "decisions", "choose", "chose", "chosen", "agreed"}
         if terms:
-            rows = [r for r in rows if score(r, terms)]
-            rows.sort(key=lambda r: score(r, terms), reverse=True)
+            scores = {r["id"]: quality.search_score(r, terms) for r in rows}
+            rows = [r for r in rows if scores[r["id"]][0]]
+            rows.sort(key=lambda r: scores[r["id"]], reverse=True)
         elif not decision and mode == "search":
             rows = []
 
@@ -169,6 +180,10 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
     evidence, lines = [], []
     for row in rows:
         label = "Uncertain · " if row["confidence"] == "low" else ""
+        if row["id"] in contested:
+            label += "Possible conflict · see /audit · "
+        if mode in ("search", "resume") and quality.aging(engine, row):
+            label += "Check freshness · "
         if mode == "history":
             label += row["status"].capitalize() + " · "
         line = f"{label}{row['title']} — {row['text']} [{row['id']}]"
@@ -271,7 +286,8 @@ def goal_changes(memory, project, edits):
 def build_plan(memory, project, payload):
     """Translate reviewed events into the same actions used by mem consolidate."""
     engine.options(payload, ("revision", "project", "context", "summary", "events"),
-                   ("revision", "project", "context", "summary", "events", "read", "resolve", "planning", "goals"))
+                   ("revision", "project", "context", "summary", "events", "read", "resolve", "planning",
+                    "goals", "maintenance"))
     require(payload["revision"] == engine.head(memory.root), "Stale revision. Reload before review.")
     require(payload["project"] == project and payload["context"] == memory.context, "Scope mismatch")
     events = payload["events"]
@@ -288,8 +304,13 @@ def build_plan(memory, project, payload):
     for i in resolve:
         actions.append({"op": "drop", "line": i})
         report.append({"action": "resolve", "line": i, "question": pending.pop(i)})
-    for index, event in enumerate(events, 1):
-        item = candidate(event)
+    candidates = [candidate(event) for event in events]
+    pairs = {}
+    claims = [dict(item, event=i) for i, item in enumerate(candidates, 1) if item and "kind" in item]
+    for left, right, match in quality.issues(engine, claims):
+        for a, b in ((left, right), (right, left)):
+            pairs.setdefault(a["event"], []).append({"event": b["event"], "kind": match[0], "reason": match[1]})
+    for index, (event, item) in enumerate(zip(events, candidates), 1):
         if not item:
             report.append({"event": index, "action": "skip"})
             continue
@@ -298,6 +319,7 @@ def build_plan(memory, project, payload):
             require(replace in known and event["type"] != "question", "Invalid replacement in this project")
         action = {"op": "ask"}
         conflicting = []
+        warnings = pairs.get(index, []).copy()
         if event["type"] != "question":
             key = topic(item["title"])
             require(key not in touched, "Combine repeated topics before review")
@@ -312,8 +334,12 @@ def build_plan(memory, project, payload):
             if duplicate and not (matches and duplicate not in matches):
                 report.append({"event": index, "action": "unchanged", "id": duplicate["id"]})
                 continue
-            if matches and (len(matches) != 1 or not replace):
-                conflicting = [b["id"] for b in matches]
+            for row in known.values():
+                if row["id"] != replace and (match := quality.compare(engine, item, row)):
+                    warnings.append({"id": row["id"], "kind": match[0], "reason": match[1]})
+            if warnings or (matches and (len(matches) != 1 or not replace)):
+                conflicting = list(dict.fromkeys([b["id"] for b in matches] +
+                                                 [w["id"] for w in warnings if "id" in w]))
             elif replace:
                 retired.add(replace)
                 action = {"op": "supersede", "id": replace,
@@ -330,6 +356,8 @@ def build_plan(memory, project, payload):
                 continue
             pending[len(memory.notes()) + 1] = question
             change = {"event": index, "action": "ask", "note": note, "conflicts": conflicting}
+            if warnings:
+                change["findings"] = warnings
             if "source_ref" in event:
                 change["source_ref"] = engine.clean(event["source_ref"])
             report.append(change)
@@ -346,16 +374,18 @@ def build_plan(memory, project, payload):
     require(not any(change["id"] in retired for change in plans),
             "Save the task transition before editing its planning settings")
     report.extend(plans)
+    checks, updated = quality.maintain(engine, memory, path, payload.get("maintenance", []), retired)
+    report.extend(checks)
     read = payload.get("read", [])
     require(isinstance(read, list) and all(k in known for k in read), "Read IDs must be active in this project")
     summary = engine.clean(payload["summary"])
     require(not engine.NOISE.search(summary), "Omit assistant operating state from the summary")
     batch = {"actions": actions, "summary": summary, "context": memory.context,
-             "revision": payload["revision"], "read": sorted(set(read) - retired)}
+             "revision": payload["revision"], "read": sorted(set(read) - retired - set(updated))}
     goal_report, goal_ids = goal_changes(memory, project, payload.get("goals", []))
     if (path in memory.rows and (actions or plans or not goal_report)) or any(a["op"] == "add" for a in actions):
         batch["project"] = project
-    return batch, report + goal_report, goal_ids
+    return batch, report + goal_report, goal_ids + updated
 
 
 def checkpoint(root, project, context, payload, *, approval=None):
@@ -366,8 +396,9 @@ def checkpoint(root, project, context, payload, *, approval=None):
         require(not engine.git(root, "status", "--porcelain"), "Working tree changed. Reconcile first.")
         memory = engine.Memory(root, context)
         memory.check()
-        batch, report, goal_ids = build_plan(memory, project, payload)
+        batch, report, extra_ids = build_plan(memory, project, payload)
         session, changes, _ = engine.prepare_batch(memory, batch)
+        quality.check_restorations(engine, memory, payload.get("maintenance", []))
         files = memory.changes()
         review = {"project": project, "context": context, "revision": batch["revision"],
                   "date": memory.date, "summary": batch["summary"], "changes": report,
@@ -380,7 +411,7 @@ def checkpoint(root, project, context, payload, *, approval=None):
         revision = engine.commit(root, files, f"checkpoint {session} {project}", report=False)
         changed_ids = [b["id"] for _, _, b in changes]
         changed_ids.extend(item["id"] for item in report if item["action"] == "plan")
-        changed_ids.extend(goal_ids)
+        changed_ids.extend(extra_ids)
         return {"status": "saved", "revision": revision, "session": session,
                 "records": changed_ids, "inbox_remaining": len(memory.notes())}
 
@@ -463,6 +494,10 @@ def main():
     cli.add_argument("--context", default="default")
     commands = cli.add_subparsers(dest="command", required=True)
     commands.add_parser("plan").add_argument("--page", type=int, default=1)
+    commands.add_parser("audit").add_argument("--page", type=int, default=1)
+    links = commands.add_parser("related")
+    links.add_argument("id")
+    links.add_argument("--page", type=int, default=1)
     for mode in daily.MODES:
         view = commands.add_parser(mode)
         view.add_argument("--include-project", action="append", default=[])
@@ -490,7 +525,7 @@ def main():
         elif args.command == "ask":
             result = answer(*scope, args.question, args.mode)
         else:
-            result = answer(*scope, mode=args.command, page=getattr(args, "page", 1),
+            result = answer(*scope, getattr(args, "id", ""), mode=args.command, page=getattr(args, "page", 1),
                             include_projects=getattr(args, "include_project", []))
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
