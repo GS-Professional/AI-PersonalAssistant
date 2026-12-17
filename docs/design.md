@@ -97,10 +97,10 @@ The [primary-project review](quality.md) groups similar statements before compar
 
 The [handoff adapter](portability.md) exposes a bounded view of the primary project. The host binds the project and context. The local MCP process has read tools and an optional note packaging tool. A separate trusted process interprets a returned packet against the same revision and asks for approval. The revision prevents accidental stale writes. It supplies no proof of authorship.
 
-## What comes next
+## Further evaluation
 
 1. Evaluate the [conversation adapter](conversation.md) with an authorized model host. Compare the same selected notes against local rules and measure missed claims, false memories and incorrect replacements. Keep side effects behind explicit permissions.
-2. Evaluate end-to-end answers and handoffs using opt-in workloads after the assistant exists. Measure unsupported claims, forgotten decisions, false retrieval, stale recall, wrong-context preferences and retrieval cost.
+2. Evaluate end-to-end answers and handoffs using opt-in workloads. Measure unsupported claims, forgotten decisions, false retrieval, stale recall, wrong-context preferences and retrieval cost.
 3. Decide where the private folder lives and which adapters are useful. Revisit semantic indexing only if the evidence justifies it.
 
 The test suite exercises a fresh CLI process per request and includes 20 synthetic retrieval questions. These check returned IDs and missing results. Live language-model behavior, hosted project integrations and real user data are outside these checks.

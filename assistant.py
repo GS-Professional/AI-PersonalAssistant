@@ -564,6 +564,10 @@ def prepare_events(root, project, context, payload, *, classify=None, packet=Fal
     if classify is not None and notes:
         labels = classify(request)
         require(isinstance(labels, list), "Classifier must return a list")
+        # Also reject stale empty classifications, which skip the checkpoint preview.
+        with engine.locked(root, False, 10):
+            require(engine.head(root) == revision and not engine.git(root, "status", "--porcelain"),
+                    "Stale classification. Reload and review again.")
     events = extraction.extract(engine, notes, labels, skipped)
     events, repeated = extraction.reconcile(events, rows, candidate, topic, engine.norm)
     skipped.extend(repeated)

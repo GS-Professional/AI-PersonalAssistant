@@ -17,11 +17,7 @@ SOURCE = Path(__file__).resolve().parent
 CORE = {".mem-v1", "mem", "SYSTEM.md", "SOUL.md", "INDEX.md", "inbox.md"}
 
 
-def local_git_only():
-    # An inherited Git-hook environment could redirect init, checkout or object writes.
-    redirects = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_NAMESPACE",
-                 "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE")
-    require(not any(key in os.environ for key in redirects), "Clear Git path overrides before transfer.")
+local_git_only = engine.local_git_only
 
 
 def checksum(path):

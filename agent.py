@@ -712,12 +712,12 @@ class Session:
         return self._ask(line, allow_edits=True)
 
 
-HELP = """Ask a project question or use /resume, /tasks, /questions, /search TERMS,
+HELP = """Ask a project question or use /resume, /tasks, /questions, /search TERMS, /history TERMS or /preferences.
  /brief for a standup or /schedule MINUTES for a proposed work sequence. Append --page N for more.
  /prepare TASK shows direct prerequisites and related project records. Use an exact title or ID.
  /step REF MINUTES [AFTER ...] | TITLE | DETAIL builds a plan. Use /undo-step or /steps none to cancel.
  /estimate ID MINUTES sets a duration. Use none to clear it.
- /history TERMS or /preferences. Use /note TEXT to stage a user statement.
+ Use /note TEXT to stage a user statement.
  /sessions lists project checkpoints. /session [ID|YYYY-MM-DD|today|yesterday] recalls saved changes.
  Append --page N for more search results, tasks, questions, history, sessions or handoff records.
  /health summarizes this scope. /audit [PAGE] checks project memory. /related ID [PAGE] explains links.

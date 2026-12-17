@@ -162,7 +162,9 @@ def labels_by_ref(engine, notes, labels):
     return found
 
 
-NEGATED = re.compile(r"\b(?:not|never|wasn't|isn't|didn't)\s+(?:done|finished|complete|decide|choose|blocked)\b", re.I)
+NEGATED = re.compile(
+    r"\b(?:not|never|(?:was|is|did|were|are|have|has|had)n['’]t)\s+(?:(?:yet|been|actually|fully|really)\s+)*"
+    r"(?:done|finish(?:ed)?|complete(?:d)?|decide(?:d)?|choose|chosen|blocked|open)\b", re.I)
 
 
 def extract(engine, notes, labels, skipped):
@@ -205,7 +207,13 @@ def reconcile(events, rows, candidate, topic, norm):
             continue
         event = group[0]
         matches = current[key]
-        changed = event["type"] == "task" or re.match(r"^(?:we|i) switched to ", event["text"], re.I)
+        # A unique current progress or next-action slot follows explicit updates.
+        # An external classifier alone cannot retire either existing record.
+        direct = inferred(event["text"])
+        current_slot = (event["type"] in ("progress", "next") and direct
+                        and direct["type"] == event["type"])
+        changed = (event["type"] == "task" or current_slot or
+                   re.match(r"^(?:we|i) switched to ", event["text"], re.I))
         if changed and len(matches) == 1 and matches[0]["kind"] == candidate(event)["kind"]:
             event["replaces"] = matches[0]["id"]
         result.append(event)

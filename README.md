@@ -4,7 +4,7 @@
 
 AI Personal Assistant keeps long-term memory in a folder of Markdown files you control. It can answer questions from saved records, plan work around dependencies and prepare updates for review. A different assistant can continue from a small project handoff.
 
-**Experimental** · Python 3.10+ · Git · POSIX · Offline by default · Standard library only
+**[Local release 1.0.0](RELEASE.md)** · Python 3.10+ · Git · POSIX · Offline by default · Standard library only
 
 [What it does](#what-it-does) · [Architecture](#architecture) · [Try it locally](#try-it-locally) · [Implementation status](#implementation-status) · [Verification](#verification)
 
@@ -102,6 +102,17 @@ Each subject has a Markdown file. A claim has a heading, a short body and a meta
 
 ## Try it locally
 
+From the extracted package or repository root, run the built-in example. It uses fictional data in a temporary directory and requires no account or existing memory folder.
+
+```sh
+python3 pa.py doctor
+python3 pa.py demo
+```
+
+The demo saves a decision, replaces it, restores the project into a fresh folder and checks the resulting handoff and schedule. See [release notes and the command launcher](RELEASE.md) for package verification, upgrades and rebuilds.
+
+### Interactive example
+
 Use Python 3.10 or newer, Git and a POSIX filesystem with advisory locks. Run these commands from the source checkout in an interactive terminal. The example creates a disposable Git folder outside the checkout.
 
 ```sh
@@ -177,7 +188,7 @@ Choose specific records with repeated `--id ID` options or focus on one task wit
 
 ## Implementation status
 
-**The local memory and assistant workflows are implemented and tested on fictional data.** The remaining work is to measure their reliability in real sessions and evaluate live integrations.
+**Version 1.0.0 implements the local memory and assistant workflows.** The table separates verified local features from areas that still need real-world evaluation.
 
 | Area | Implemented | What still needs verification or development |
 | --- | --- | --- |
@@ -187,6 +198,7 @@ Choose specific records with repeated `--id ID` options or focus on one task wit
 | Personal assistant | Task dialogue, connected plans, standups, time budgets, recurring work, daily views and goal tracking | Evaluate recommendations against real schedules |
 | Portability | Task handoffs, notes and plan packets, MCP tools, iCalendar files and offline restores | Verify end-to-end handoffs with live clients and calendar apps |
 | Models | Optional planner and classifier adapters with simulated responses | Verify provider behavior, latency, cost and data handling |
+| Distribution | [Command launcher](pa.py), environment check, disposable demo and reproducible ZIP with checksums | Evaluate additional operating systems and filesystems |
 
 **Outside the current build** are automatic private sync, direct hosted-account connections and background capture. Keyword retrieval remains the baseline. Revisit semantic search when measured misses justify the added complexity.
 
@@ -198,7 +210,7 @@ Run the synthetic suite from the repository root.
 python3 -m unittest discover -s tests -v
 ```
 
-The suite includes **238 tests** using temporary folders and simulated providers.
+The suite includes **251 tests** using temporary folders and simulated providers.
 
 | Checks | Coverage |
 | --- | --- |
@@ -211,6 +223,7 @@ The suite includes **238 tests** using temporary folders and simulated providers
 | [Inbox review](tests/test_consolidation.py) | Cancellation, stale approvals, conflicts and duplicate captures |
 | [Project changes](tests/test_changes.py) | Revision comparisons, incomplete history and archived content |
 | [Save recovery](tests/test_recovery.py) | Process exits before, during and after a save, interrupted retries and conflicting edits |
+| [Release checks](tests/test_release.py) | Fresh extraction, repeatable builds, launcher commands, ignored files, Git isolation and task history |
 
 ## Background
 

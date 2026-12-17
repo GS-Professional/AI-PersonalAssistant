@@ -148,11 +148,25 @@ def subject(value):
     return f"{parts[0]}/{slug(parts[1])}.md"
 
 
+def local_git_only():
+    """A caller inside another Git operation may have inherited its paths."""
+    redirects = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_NAMESPACE",
+                 "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE",
+                 "GIT_QUARANTINE_PATH")
+    require(not any(key in os.environ for key in redirects), "Clear Git path overrides before using memory.")
+
+
 def git(root, *args, data=None, raw=False):
+    local_git_only()
     command = ["git", "--no-optional-locks", "-C", str(root), "-c", "user.name=Memory",
                "-c", "user.email=memory@localhost", "-c", "commit.gpgSign=false",
+               "-c", "status.showUntrackedFiles=all", "-c", "core.autocrlf=false",
+               "-c", "core.fsmonitor=false",
                "-c", "core.hooksPath=/dev/null", *args]
-    result = subprocess.run(command, capture_output=True, input=data, timeout=30)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_"))}
+    env.update(GIT_AUTHOR_NAME="Memory", GIT_COMMITTER_NAME="Memory", GIT_AUTHOR_EMAIL="memory@localhost",
+               GIT_COMMITTER_EMAIL="memory@localhost", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1")
+    result = subprocess.run(command, capture_output=True, input=data, timeout=30, env=env)
     # check-ignore exits 1 when none of the paths are ignored.
     require(result.returncode == 0 or (args[0] == "check-ignore" and result.returncode == 1),
             "Git failed during " + args[0] + ". Inspect the private worktree.")
@@ -212,6 +226,7 @@ RECOVERY = "Interrupted save. Inspect with mem recover before continuing."
 
 @contextlib.contextmanager
 def locked(root, write, wait, *, recovery=False):
+    local_git_only()
     require((root / ".git").is_dir() and not (root / ".git").is_symlink()
             and read(root, ".mem-v1") == "memory-v1\n", "Expected a dedicated memory folder")
     require(0 <= wait <= 120, "Invalid lock timeout")
@@ -226,6 +241,13 @@ def locked(root, write, wait, *, recovery=False):
                 require(time.monotonic() < deadline, "Another agent is using memory. Retry later.")
                 time.sleep(0.05)
         require(recovery or not file_at(root, JOURNAL).exists(), RECOVERY)
+        if not recovery:
+            # Git status hides ignored files. An ignored subject could otherwise enter
+            # answers and exports without being part of the approved revision.
+            ignored = git(root, "ls-files", "--others", "--ignored", "--exclude-standard", "-z",
+                          "--", "*.md", raw=True)
+            require(not any(memory_path(os.fsdecode(name)) for name in ignored.split(b"\0") if name),
+                    "Ignored memory file. Inspect the private checkout before continuing.")
         yield
 
 
@@ -712,8 +734,10 @@ class Memory:
             for field in ("goal_project", "progress", "target"):
                 if field in old:
                     b[field] = old[field]
-            if (group == "projects" and task_state(old) and task_state(b)
-                    and norm(TASK.fullmatch(old["title"])[2]) == norm(TASK.fullmatch(b["title"])[2])):
+            if group == "projects" and task_state(old):
+                require(task_state(b) and
+                        norm(TASK.fullmatch(old["title"])[2]) == norm(TASK.fullmatch(b["title"])[2]),
+                        "Keep the task name and provide an explicit task state")
                 b.update({k: old[k] for k in PLAN_FIELDS if k in old})
                 b["task_id"] = task_key(old)
                 if task_state(b) == "done":
@@ -754,8 +778,11 @@ class Memory:
             group = "core" if name.endswith("SOUL.md") else name.split("/")[0]
             if b["kind"] == "goal":
                 group = "goals"
+            title = data.get("title")
+            if group == "projects" and (task_state(b) or b["title"] in ("Progress", "Next action", "Goal", "Blocker")):
+                title = title or b["title"]
             return self.add({**data, "group": group, "kind": b["kind"], "about": b["about"],
-                             "title": data.get("title")}, old=b)
+                             "title": title}, old=b)
         if op == "forget":
             self.archive(key, data["reason"])
         elif op == "confirm":
@@ -765,9 +792,11 @@ class Memory:
             require(b["kind"] != "decision" or not data.get("text") or data["text"] == b["text"],
                     "Change a decision with supersede")
             patch = {k: data[k] for k in ("text", "title", "confidence", "source_ref") if data.get(k)}
+            if name.startswith("projects/") and task_state(b):
+                require(patch.get("title", b["title"]) == b["title"], "Use supersede for task transitions")
             require(any(v != b.get(k) for k, v in patch.items()), "No changed fields")
             require(not NOISE.search(patch.get("text", "")), "Skip transient assistant activity")
-            if "text" in patch and "title" not in patch and not (name.startswith("projects/") and task_state(b)):
+            if "text" in patch and "title" not in patch and b["title"] == short_title(b["text"]):
                 patch["title"] = short_title(patch["text"])
             b.update(patch, updated=self.date)
         else:
@@ -997,13 +1026,31 @@ class Memory:
 
 
 def init(target):
-    root = Path(target).resolve()
+    local_git_only()
+    requested = Path(target).absolute()
+    require(not requested.is_symlink(), "Use a new folder without a symlink")
+    root = requested.resolve()
     require(not root.exists(), "Use a new folder outside the source checkout")
-    require(not any((p / ".git").exists() for p in root.parents), "Refusing nested vault")
+    require(not any((p / ".git").exists() or (p / ".git").is_symlink() for p in root.parents),
+            "Refusing nested vault")
     script = Path(__file__).resolve()
+    require(not (script.parent / "assistant.py").exists() or script.parent not in root.parents,
+            "Keep the private folder outside the software directory")
     policy = read(script.parent, "SYSTEM.md")
+    # Publish only a fully initialized checkout. Reserve the name exclusively.
+    with tempfile.TemporaryDirectory(prefix=".mem-init-", dir=root.parent) as scratch:
+        prepared = Path(scratch) / "memory"
+        initialize_checkout(prepared, script, policy)
+        root.mkdir(mode=0o700)
+        os.replace(prepared, root)
+        sync_dir(root.parent)
+    print("Created local memory folder. No remote configured.")
+
+
+def initialize_checkout(root, script, policy):
     root.mkdir(mode=0o700)
-    git(root, "init", "-q")
+    git(root, "init", "-q", "--template=")
+    (root / ".git/info").mkdir(exist_ok=True)
     for name in (*GROUPS, "archive"):
         (root / name).mkdir()
     for name, content in {".mem-v1": "memory-v1\n", "SYSTEM.md": policy, "SOUL.md": "# SOUL\n\n",
@@ -1013,9 +1060,10 @@ def init(target):
     shutil.copyfile(script, root / "mem")
     (root / "mem").chmod(0o700)
     replace(root, "INDEX.md", Memory(root, "default").index())
-    git(root, "add", "--", ".")
+    git(root, "add", "--", ".mem-v1", "SYSTEM.md", "SOUL.md", "contexts/work/SOUL.md",
+        "contexts/personal/SOUL.md", "inbox.md", "mem", "INDEX.md")
     git(root, "commit", "-qm", "mem: initialize empty memory")
-    print("Created local memory folder. No remote configured.")
+    require(not git(root, "status", "--porcelain") and not git(root, "remote"), "Check private Git settings")
 
 
 def bounded(chunks, limit, page=1, prefix=""):
