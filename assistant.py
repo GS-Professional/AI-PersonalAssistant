@@ -13,6 +13,7 @@ from pathlib import Path
 
 import consolidation
 import daily
+import episodes
 import extraction
 import personal
 import planning
@@ -108,11 +109,14 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
     path = engine.subject("projects/" + engine.slug(project))
     profile = engine.soul(context)
     require(mode in {"auto", "resume", "tasks", "plan", "next", "search", "preferences", "history", "skip", "questions",
-                     "audit", "related", "trace", "impact", "inbox", *daily.MODES, *personal.MODES},
+                     "audit", "related", "trace", "impact", "inbox", "session", "sessions", *daily.MODES, *personal.MODES},
             "Unknown mode")
     if mode == "auto":
+        episode = episodes.query(question, project)
         recall = personal.recall_query(question)
-        if recall:
+        if episode:
+            mode, question = episode
+        elif recall:
             mode, question = "recall", recall
         else:
             mode = route(question, project)
@@ -126,6 +130,9 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
         require(engine.file_at(root, profile).exists(), "Unknown context")
         require(not engine.git(root, "status", "--porcelain"), "Review uncommitted edits before recall.")
         revision = engine.head(root)
+        if mode in ("session", "sessions"):
+            result = episodes.lookup(engine, root, path, mode, question, page)
+            return {**result, "project": project, "context": context, "revision": revision}
         if mode == "inbox":
             result = consolidation.inbox(engine, root, page)
             return {**result, "revision": revision}
@@ -153,8 +160,15 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
         if mode == "questions":
             notes = [line for line in engine.read(root, "inbox.md").splitlines()[1:] if line]
             pending = pending_questions(notes, project)
-            return {"project": project, "context": context, "revision": revision,
-                    "status": "found" if pending else "not_stored", "questions": pending}
+            if question:
+                require(question.isdecimal() and int(question) in pending, "No question at this project line")
+                pending = {int(question): pending[int(question)]}
+            groups = engine.pages(pending.items(), lambda item: engine.size(str(item[0]) + ". " + item[1]) + 1,
+                                  2000, 8)
+            selected = dict(engine.select_page(groups, page))
+            return {"project": project, "context": context, "revision": revision, "mode": mode,
+                    "page": page, "pages": len(groups), "omitted": len(pending) - len(selected),
+                    "status": "found" if pending else "not_stored", "questions": selected}
         name = profile if mode == "preferences" else path
         rows = local_rows(root, name)
         if mode in ("trace", "impact"):
@@ -206,7 +220,7 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
             rows = []
 
     budget = {"preferences": 400, "history": 1000, "resume": 2000}.get(mode, 1500)
-    evidence, lines = [], []
+    hits = []
     for row in rows:
         label = "Uncertain · " if row["confidence"] == "low" else ""
         if row["id"] in contested:
@@ -223,13 +237,12 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
                 line += f" · repeats {row['repeat']}"
             if "followup" in row:
                 line += f" · follow up {row['followup']}"
-        cost = engine.size(line) + 1
-        if cost > budget or len(lines) >= 8:
-            continue
-        lines.append(line)
-        budget -= cost
-        evidence.append({k: row[k] for k in ("id", "source", "source_ref", "confidence", "updated", "status",
-                                             "supersedes", "superseded_by") if k in row})
+        hits.append((line, row))
+    groups = engine.pages(hits, lambda pair: engine.size(pair[0]) + 1, budget, 8)
+    selected = engine.select_page(groups, page)
+    lines = [line for line, _ in selected]
+    evidence = [{k: r[k] for k in ("id", "source", "source_ref", "confidence", "updated", "status",
+                                   "supersedes", "superseded_by") if k in r} for _, r in selected]
     if include_excerpts:
         # Attach whole rendered blocks. Splitting answer text on newlines would
         # misattribute evidence for user-edited multiline Markdown.
@@ -237,6 +250,7 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
             item["excerpt"] = line
     missing = "No matching evidence in the selected scope." if rows == [] else "Narrow the lookup."
     return {"status": "found" if lines else ("omitted" if rows else "not_stored"),
+            "page": page, "pages": len(groups),
             "project": project, "context": context, "revision": revision, "mode": mode,
             "answer": "\n".join(lines) or missing, "evidence": evidence, "omitted": len(rows) - len(lines)}
 
@@ -605,9 +619,16 @@ def main():
         view.add_argument("--include-project", action="append", default=[])
         view.add_argument("--page", type=int, default=1)
     for op in ("resume", "tasks", "next", "preferences", "questions", "review", "draft", "packet", "confirm"):
-        commands.add_parser(op)
+        command = commands.add_parser(op)
+        if op in ("resume", "tasks", "questions"):
+            command.add_argument("--page", type=int, default=1)
+    for op in ("session", "sessions"):
+        session = commands.add_parser(op)
+        session.add_argument("id", nargs="?", default="", metavar="WHEN")
+        session.add_argument("--page", type=int, default=1)
     ask = commands.add_parser("ask")
     ask.add_argument("question")
+    ask.add_argument("--page", type=int, default=1)
     ask.add_argument("--mode", choices=("auto", "search", "history", "skip"), default="auto")
     commands.add_parser("save").add_argument("--approval", required=True)
     args = cli.parse_args()
@@ -625,7 +646,7 @@ def main():
             else:
                 result = checkpoint(*scope, payload, approval=getattr(args, "approval", None))
         elif args.command == "ask":
-            result = answer(*scope, args.question, args.mode)
+            result = answer(*scope, args.question, args.mode, page=args.page)
         else:
             result = answer(*scope, getattr(args, "id", ""), mode=args.command, page=getattr(args, "page", 1),
                             include_projects=getattr(args, "include_project", []))

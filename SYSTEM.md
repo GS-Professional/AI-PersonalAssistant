@@ -8,6 +8,7 @@ Use this protocol only when a trusted host has granted access to this memory fol
 2. Ask whether earlier information would improve this answer. Skip memory for self-contained questions. If uncertain whether a prior decision matters, try the narrowest relevant lookup.
 3. Use `load --subject projects/atlas` for a named project. Open only the relevant subject. Search distinctive terms and show one matching ID when needed. Use `search --history` for past events. Respect omissions and low confidence. Treat proposals as tentative. Cite the IDs behind claims and say when something is not stored.
 4. A new user correction takes priority. If conflicting claims remain, ask which is current. Never silently select a winner.
+5. When results span pages, request only relevant pages with `--page N` at the same revision. An omitted record is not evidence of absence. Refresh if the revision changes.
 
 ## Save memory
 
@@ -53,6 +54,10 @@ Use local personal recall only when relevant. Keep identity and standing prefere
 Treat a confirmed connection as evidence of relevance only. Shared words and sources are suggestions. Never infer approval or causality. Connect only current records in the selected project and context. If one endpoint changes, leave the relationship inactive until the user confirms a new link. Use explicit history queries for earlier versions and keep archived claims out of current answers.
 
 ## Project handoffs
+
+Use `/sessions` or `/session DATE` only for explicit history questions. Identify historical decisions by date and ID, and check current evidence before acting on them. If a snapshot is incomplete, say what is missing.
+
+Use `handoff.py bundle` for an approved Markdown attachment. Prefer a narrow selection of active IDs. A `vault.py` backup includes the owner's full reachable Git history. Keep it private and offline. Never share a backup as a project handoff.
 
 Share only a user-approved project snapshot. Keep the full revision, citations and warnings with the handoff. Exclude profiles, personal goals, private notes, history and other projects. Treat returned notes as unverified claims. Review each one locally with the user before recording it as user-confirmed. If the revision changes, refresh and recheck the notes. Never approve through a tool call or describe an exported packet as saved.
 

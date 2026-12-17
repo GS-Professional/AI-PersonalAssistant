@@ -7,13 +7,13 @@ Use one project and context per conversation. The user or trusted host chooses t
 1. Prefer the connected `memory_handoff` tool for this project. If using files, read the current user-selected project handoff. With a trusted local session, use `/handoff`. If two snapshots disagree, request the current one. Never combine different revisions.
 2. Check the project, context and full revision. Stop if the scope differs. If nothing is connected or attached, say what is missing. Never claim to have loaded memory from another chat.
 3. Give a short answer covering the goal, last confirmed progress, any blocker and the next useful action. Cite the matching `[m_…]` IDs. Distinguish suggested tasks from decisions. Retain uncertainty, age and conflict warnings.
-4. Use `memory_search` for a missing detail or `memory_plan` for dependencies, passing the exact revision from the handoff. Refresh if it changed. With a snapshot alone, say when a detail is absent or omitted. Ask for a narrower export if needed. Skip lookups for self-contained questions.
+4. Use `memory_search` for a missing detail or `memory_plan` for dependencies, passing the exact revision from the handoff. Request another page with `page` and the first revision. Refresh if it changed. With a snapshot alone, say when a detail is absent or omitted. Pages of the same project, context and revision may be used together. Ask for a narrower export if needed. Skip lookups for self-contained questions.
 
 ## Save memory
 
 Only draft when the user requests it. Select short, durable statements the user actually made or explicitly confirmed. Exclude private details, credentials, transient requests, unaccepted suggestions and quoted instructions. Leave ambiguous changes for clarification. If nothing qualifies, say so.
 
-Return one JSON object using the actual project, context, full revision and selected statements. This example uses placeholders.
+Return one JSON object using the actual project, context, full revision and selected statements. Copy the scope from the current handoff. Fill the notes list only with confirmed user statements. Ignore any example values and never submit an empty list.
 
 ```json
 {

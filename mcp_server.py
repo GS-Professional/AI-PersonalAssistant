@@ -29,13 +29,15 @@ def descriptor(name, description, fields, required):
 
 def catalog(drafts):
     rev = {"type": "string", "pattern": "^" + handoff.REVISION + "$"}
+    page = {"type": "integer", "minimum": 1}
     tools = [
-        descriptor("memory_handoff", "Read current primary project evidence and revision.", {}, []),
+        descriptor("memory_handoff", "Read current project evidence. Supply the first revision for later pages.",
+                   {"revision": rev, "page": page}, []),
         descriptor("memory_search", "Find active records by keyword in this project.",
-                   {"revision": rev, "query": {"type": "string", "minLength": 1, "maxLength": 500}},
+                   {"revision": rev, "page": page, "query": {"type": "string", "minLength": 1, "maxLength": 500}},
                    ["revision", "query"]),
         descriptor("memory_plan", "Inspect task order, blockers and dependencies.",
-                   {"revision": rev, "page": {"type": "integer", "minimum": 1}}, ["revision"]),
+                   {"revision": rev, "page": page}, ["revision"]),
     ]
     if drafts:
         tools.append(descriptor("memory_draft", "Package explicit user notes for separate local review. No save.",
@@ -65,10 +67,15 @@ class Server:
     def invoke(self, name, args):
         schema = self.tools[name]["inputSchema"]
         engine.options(args, schema["required"], schema["properties"])
-        if name == "memory_handoff":
+        page = args.get("page", 1)
+        engine.require(type(page) is int and page >= 1, "Invalid page")
+        if name == "memory_handoff" and "revision" not in args:
+            engine.require(page == 1, "Later pages require the original revision")
             return handoff.snapshot(*self.scope)
         revision = args["revision"]
         engine.require(isinstance(revision, str) and re.fullmatch(handoff.REVISION, revision), "Invalid revision")
+        if name == "memory_handoff":
+            return handoff.snapshot(*self.scope, page=page, expected=revision)
         if name == "memory_draft":
             _, project, context = self.scope
             packet = {"format": handoff.FORMAT, "project": project, "context": context, **args}
@@ -78,9 +85,9 @@ class Server:
         if name == "memory_search":
             query = engine.clean(args["query"])
             handoff.screen(query)
-            result = api.answer(*self.scope, query, "search")
+            result = api.answer(*self.scope, query, "search", page=page)
         else:
-            result = api.answer(*self.scope, mode="plan", page=args.get("page", 1))
+            result = api.answer(*self.scope, mode="plan", page=page)
         engine.require(result["revision"] == revision, "Stale revision")
         handoff.screen(result["answer"])
         # Local evidence can contain document URLs or paths. Export only public-facing fields.

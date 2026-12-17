@@ -18,6 +18,7 @@ Imagine a project called **Atlas**. You chose CSV because an offline reader need
 | --- | --- |
 | “Where were we on Atlas?” | The saved goal, progress, blocker and next action, with record IDs. |
 | “Why did we choose TSV?” | The current decision and the reason you gave. |
+| “What did we do last session?” | Changes saved at that checkpoint, with citations and warnings if a decision changed later. |
 | “What did we use before?” | The superseded CSV decision, clearly marked as history. |
 | “What should I work on next?” | A ready task, ranked using saved priorities, deadlines and prerequisites. |
 | “What is my home address?” | If the folder has no evidence, the assistant says so. |
@@ -30,12 +31,13 @@ The assistant remembers what you choose to save. It does not record entire conve
 | --- | --- | --- |
 | Resume work and check evidence | `continue`, `/search exports`, `/history CSV` | [Sessions](docs/session.md) |
 | See what changed in the project | `/changes`, `/changes FULL_REVISION` | [Project changes](docs/session.md#project-changes) |
+| Look back at a saved session | `/sessions`, `/session yesterday` | [Session history](docs/session.md#session-history) |
 | Plan around blockers | `/next`, `/plan`, `/trace Release`, `/impact Parser` | [Planning](docs/planning.md) · [Task dialogue](docs/dialogue.md) |
 | Manage commitments | `/today`, `/week`, `/followups`, `/goals` | [Daily planning](docs/daily.md) |
 | Recall people, preferences and procedures | `/recall maya`, `/links`, `/timeline ID` | [Personal memory](docs/personal.md) |
 | Organize captured notes | `/inbox`, `/consolidate 1 3`, `/review` | [Inbox review](docs/consolidation.md) |
 | Find old or conflicting claims | `/health`, `/audit`, `/related ID` | [Memory quality](docs/quality.md) |
-| Continue with another assistant | `/handoff`, `/handoff FULL_REVISION` | [Portability](docs/portability.md) |
+| Continue with another assistant | `/handoff`, `/handoff --page 2` | [Project transfer](docs/continuity.md#share-one-project) |
 
 ## Architecture
 
@@ -69,6 +71,7 @@ graph TD
 | Memory engine | [mem](mem) · [SYSTEM.md](SYSTEM.md) | Parse Markdown, validate IDs and history, enforce budgets, serialize writes and record Git commits. |
 | Capture and review | [extraction.py](extraction.py) · [consolidation.py](consolidation.py) | Filter selected excerpts, classify supported statements, compare existing records and retain unresolved captures. |
 | Recall and quality | [personal.py](personal.py) · [quality.py](quality.py) | Rank keyword matches, follow approved links and flag possible contradictions or stale facts. |
+| History and recovery | [episodes.py](episodes.py) · [vault.py](vault.py) | Reconstruct saved sessions from Git and verify offline backups in a separate checkout. |
 | Planning | [planning.py](planning.py) · [daily.py](daily.py) · [dialogue.py](dialogue.py) | Resolve prerequisites, rank ready work, track goals and interpret supported English task requests. |
 | External interfaces | [handoff.py](handoff.py) · [mcp_server.py](mcp_server.py) · [providers.py](providers.py) | Export a project snapshot, serve local MCP tools or optionally request model assistance. |
 
@@ -85,7 +88,7 @@ Each subject has a Markdown file. A claim has a heading, a short body and a meta
 | `INDEX.md`, `inbox.md` | Generated startup map and shared queue of explicitly captured notes. |
 | `sessions/`, `archive/` | Dated summaries and retired records, available for explicit history lookups. |
 
-**Loading limits.** The engine allows 400 UTF-8 bytes each for the visible profile and compact index, 2,000 for a subject and 1,000 for a search result page or individual block view. These are conservative byte limits. The tools can scan files locally while returning only selected evidence. [See a complete block and the design choices](docs/design.md).
+**Loading limits.** The engine allows 400 UTF-8 bytes each for the visible profile and compact index, 2,000 per subject page and 1,000 per engine search page or individual block view. Large projects keep a single Markdown file. Reviewed saves insert page breaks between complete records. The tools can scan files locally while returning only selected evidence. [See a complete block and the design choices](docs/design.md).
 
 **Write guarantees.** One writer at a time per working folder. The assistant checks the reviewed revision again under a lock and refuses stale approvals. Forgetting archives a record with its reason. Earlier Git commits and copies still contain it. Separate clones need an explicit handoff between writers.
 
@@ -133,14 +136,26 @@ The answer should identify the missing fixture and cite the CSV decision. Docume
 
 ## Using other assistants
 
+For a chat that accepts files, create [one Markdown attachment](docs/continuity.md) from the saved demo. It contains project instructions, one page of cited evidence and a blank return packet. Check its contents before uploading it.
+
+```sh
+umask 077
+EXCHANGE=$(mktemp -d)
+python3 handoff.py --root "$DEMO/memory" --project atlas --context work bundle > "$EXCHANGE/atlas.md"
+```
+
+Select individual records with repeated `--id ID` options. Ask the receiving assistant to return proposed notes. Check them locally before confirming the save. A stale revision blocks the import.
+
 | Environment | What works today | How changes return |
 | --- | --- | --- |
 | Local agent or trusted host | [Python session](docs/session.md#host-api) or [structured CLI](docs/assistant.md) | The host presents a preview and submits an approved checkpoint. |
-| Chat with project files | Attach a reviewed Markdown handoff and [project instructions](PROJECT_INSTRUCTIONS.md). | Bring the proposed notes packet back for local review. Uploaded copies are snapshots. |
+| Chat with project files | Attach the reviewed bundle or provide a snapshot with [separate instructions](PROJECT_INSTRUCTIONS.md). | Bring the proposed notes packet back for local review. Uploaded copies are snapshots. |
 | MCP-capable client | [Local stdio server](docs/portability.md) exposes project recall, search and planning. | Optional draft packets only. The server has no save tool. |
 | Optional model API | [Adapters](docs/providers.md) for OpenAI, Anthropic, Gemini, Z.ai, DeepSeek, Ollama and compatible endpoints. | Models can select evidence or label staged excerpts. Approval and writes stay local. |
 
 **Privacy boundaries.** Contexts select profiles. Projects, shared subjects and the inbox remain visible across contexts. Use separate folders for strict separation. Review exports before sharing. A configured model can receive questions, project evidence or selected notes. Filters can miss sensitive information. Keep credentials out of memory.
+
+**Private backups.** [Back up, verify and restore](docs/continuity.md#protect-a-private-folder) the entire folder offline with `vault.py`. The Git bundle is unencrypted and includes every project, profile and reachable commit. Keep it private.
 
 ## Implementation status
 
@@ -148,11 +163,11 @@ The answer should identify the missing fixture and cite the CSV decision. Docume
 
 | Area | Implemented | What still needs verification or development |
 | --- | --- | --- |
-| Memory engine | Markdown records, IDs, contexts, locking, history, lint, maintenance and interrupted-save recovery | Storage failure, long-lived folders and handoffs between machines |
-| Retrieval | Scoped keyword search, cited answers, linked recall, project changes and history | Measure missed evidence and wrong matches on larger collections |
+| Memory engine | Markdown records, IDs, contexts, locking, paged subjects, lint, maintenance and interrupted-save recovery | Storage failure, long-lived folders and handoffs between machines |
+| Retrieval | Scoped keyword search, cited answers, linked recall, project changes and dated session reconstruction | Measure missed evidence and wrong matches on diverse collections |
 | Saving | [Conversation drafts](docs/conversation.md), selected inbox filing, duplicate checks and approval | Measure missed facts, false conflicts and classification mistakes |
 | Personal assistant | Task dialogue, dependencies, recurring work, daily views and goal tracking | Evaluate recommendations against real schedules |
-| Portability | Revision-bound snapshots, return packets and a local MCP server | Verify end-to-end handoffs with live clients |
+| Portability | Single-file handoffs, selected IDs, return packets, paged MCP reads and verified offline restores | Verify end-to-end handoffs with live clients |
 | Models | Optional planner and classifier adapters with simulated responses | Verify provider behavior, latency, cost and data handling |
 
 **Outside the current build** are automatic private sync, direct hosted-account connections and background capture. Keyword retrieval remains the baseline. Revisit semantic search when measured misses justify the added complexity.
@@ -165,11 +180,14 @@ Run the synthetic suite from the repository root.
 python3 -m unittest discover -s tests -v
 ```
 
-The suite includes **174 tests** using temporary folders and simulated providers.
+The suite includes **204 tests** using temporary folders and simulated providers.
 
 | Checks | Coverage |
 | --- | --- |
 | [Cold recall](tests/test_recall.py) | 20 cases against a fresh clone covering current decisions, history, missing evidence and project isolation |
+| [Large projects](tests/test_scale.py) | 512 tasks across 22 saves, ID coverage after restore, keyword ranking and multilingual page boundaries |
+| [Session history](tests/test_episodes.py) | Earlier versions, superseded decisions, archived records and missing revisions |
+| [Private transfers](tests/test_vault.py) | Restored Git history, checksum failures, unsafe destinations, incompatible contents and interrupted saves |
 | [Inbox review](tests/test_consolidation.py) | Cancellation, stale approvals, conflicts and duplicate captures |
 | [Project changes](tests/test_changes.py) | Revision comparisons, incomplete history and archived content |
 | [Save recovery](tests/test_recovery.py) | Process exits before, during and after a save, interrupted retries and conflicting edits |

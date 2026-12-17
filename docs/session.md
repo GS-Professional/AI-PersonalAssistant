@@ -28,6 +28,22 @@ Now ask **What is blocked and why did we choose CSV?** The local planner looks u
 
 Try staging `/note Parser tests are done.` and inspecting `/review`. The preview shows a linked change from blocked to done. The current task list reflects saved records only. Discard the change with `/discard` or review and save it.
 
+## Session history
+
+Ask “What did we do last session?” or “What did we decide on 2026-12-15?” for the changes saved at that time. The date uses the host's local calendar. A checkpoint represents an approved save. A conversation can have several checkpoints or none.
+
+| Command | Result |
+| --- | --- |
+| `/sessions` or `/sessions yesterday` | List session summaries and IDs for the selected project, newest first. |
+| `/session` or `/session last` | Reconstruct the most recent checkpoint. |
+| `/session m_abc123` | Inspect one checkpoint using its actual session ID. |
+| `/session today` or `/session 2026-12-15` | Inspect each save on a particular day. |
+| `/session today --page 2` | Continue the report with the same dates and session IDs. |
+
+The lookup matches the exact project reference in the daily log. It compares the commit introducing each entry with its first parent and cites the saved versions. A later edit or supersession gets a warning. Read-date changes, other subjects, archived records and stale claims stay out of the reconstructed changes. If Git lacks the earlier snapshot, the assistant reports the gap and uses the saved summary. Summaries can contain user-written text. Keep them scoped to the project.
+
+The lookup runs locally, bypasses model callbacks and leaves the folder untouched. Each page contains at most eight items and 1,000 UTF-8 bytes. Use `/resume` for the current state. Append `--page N` to `/resume`, `/tasks`, `/search TERMS`, `/history TERMS`, `/questions` or `/handoff` for more results. The original inbox line numbers still apply to `/resolve` on later pages.
+
 ## Project changes
 
 Ask **What changed since last time?** or enter `/changes` to see the latest meaningful update to the primary project. The assistant uses Git history. It has no record of when you personally last read the project. For an exact comparison, supply the full revision from an earlier session or handoff.

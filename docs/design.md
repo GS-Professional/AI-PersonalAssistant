@@ -59,7 +59,11 @@ A [connection](personal.md) is a user-approved block of kind `link`. The subject
 
 ## Retrieval and maintenance
 
-The engine uses **UTF-8 byte limits** as conservative bounds for byte-based tokenizers. They can be much stricter than a provider's token count, especially for non-ASCII text. The visible profile and compact index each get 400 bytes. The optional subject gets 2,000 bytes. Search returns up to 1,000 bytes of headings and evidence labels. Show returns one block within 1,000 bytes. The policy, command diagnostics and a manually requested full map are separate. When entries cannot fit, load fewer complete records and signal omissions. Use targeted search rather than loading every subject.
+The engine uses **UTF-8 byte limits** as conservative bounds for byte-based tokenizers. They can be much stricter than a provider's token count, especially for non-ASCII text. The visible profile and compact index each get 400 bytes. The optional subject gets 2,000 bytes per page. Search returns up to 1,000 bytes per page of headings and evidence labels. Show returns one block within 1,000 bytes. The policy, command diagnostics and a manually requested full map are separate. Pages preserve complete records in display order. Request additional pages only as needed.
+
+Each subject still has a single Markdown file. The writer groups active records into 2,000-byte sections and inserts `<!-- page -->` between sections on reviewed saves that cross the limit. It reflows paged subjects as they change. Metadata and inactive claims do not count toward the visible page size. Lookup pages can differ from file sections because search and recency change the order. The [pagination command](commands.md#large-subjects) handles oversized files created by older or low-level writers.
+
+[Session recall](session.md#session-history) uses the exact project reference and the first-parent history of each checkpoint on demand. The [offline backup tool](continuity.md#protect-a-private-folder) preserves the Git history needed to reconstruct those earlier versions. Project handoffs intentionally carry only selected current evidence.
 
 Load reads the selected profile, index and optional subject. Search and ID lookup scan files locally as needed. Validation and writes scan the collection for global invariants. These disk scans do not feed the entire collection into the assistant. Subject ranking uses recent update dates. Keyword search gives more weight to heading and subject hits than body hits.
 

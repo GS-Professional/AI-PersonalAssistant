@@ -48,6 +48,6 @@ At the session prompt, inspect the queue and select four captures.
 
 `/health` reports counts for the primary project, selected profile and shared people, knowledge and workflow records. It excludes other projects, other profiles, goals, sessions and archives. It also counts inactive connections for this project and profile, unresolved project questions and non-question captures across the shared inbox. The report contains no claim text.
 
-Use `/audit` for [project findings](quality.md), `/links` for connections and `/recall` for specific subjects. An aging fact has gone more than 180 days since its last recorded read or update. Files at 80% of their visible byte limit count toward the capacity warning. Counts can overlap. The report changes no records and sends no data to a provider.
+Use `/audit` for [project findings](quality.md), `/links` for connections and `/recall` for specific subjects. An aging fact has gone more than 180 days since its last recorded read or update. Unpaged files at or above 80% of their visible byte limit count toward the capacity warning. Counts can overlap. The report changes no records and sends no data to a provider.
 
 [Implementation](../consolidation.py) · [Regression tests](../tests/test_consolidation.py)

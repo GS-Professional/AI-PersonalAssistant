@@ -73,6 +73,25 @@ def size(text):
     return len(text.encode("utf-8"))
 
 
+def pages(items, cost, limit, count=None):
+    """Stable, contiguous pages. No skipped tail or split record."""
+    result, used = [[]], 0
+    for item in items:
+        n = cost(item)
+        require(0 <= n <= limit, "A record exceeds the page budget")
+        if used + n > limit or (count and len(result[-1]) == count):
+            result.append([])
+            used = 0
+        result[-1].append(item)
+        used += n
+    return result
+
+
+def select_page(groups, page):
+    require(type(page) is int and 1 <= page <= len(groups), f"Expected page 1 to {len(groups)}")
+    return groups[page - 1]
+
+
 def norm(text):
     return " ".join(text.casefold().split())
 
@@ -482,6 +501,9 @@ def validate(b, name):
     require(not SECRET.search(encode(b)), f"{name} possible credential")
 
 
+PAGE_BREAK = "<!-- page -->"
+
+
 def parse(name, content):
     title, _, rest = content.partition("\n")
     require(title.startswith("# ") and title[2:].strip(), f"{name} missing title")
@@ -489,7 +511,8 @@ def parse(name, content):
     blocks = []
     position = 0
     for match in BLOCK.finditer(rest):
-        require(not rest[position:match.start()].strip(), f"{name} unparsed text before block")
+        gap = rest[position:match.start()].strip()
+        require(not gap or (blocks and gap == PAGE_BREAK), f"{name} unparsed text before block")
         heading, text, key, metadata = match.groups()
         b = {"title": heading, "text": text, "id": key}
         for line in metadata.splitlines():
@@ -561,6 +584,15 @@ def visible(rows):
     return "".join(view(b) for b in rows if active(b))
 
 
+def subject_body(rows):
+    groups = pages(rows, lambda row: size(view(row)) if active(row) else 0, 2000)
+    return ("\n" + PAGE_BREAK + "\n\n").join("\n".join(encode(b) for b in group) for group in groups)
+
+
+def is_paged(raw, title, rows):
+    return PAGE_BREAK in raw and raw == title + "\n\n" + subject_body(rows)
+
+
 def age(iso):
     return (dt.date.today() - dt.date.fromisoformat(iso)).days
 
@@ -581,12 +613,16 @@ class Memory:
         self.date = dt.date.today().isoformat()
         self.context = context
         self.titles, self.rows, self.by_id, self.touched = {}, {}, {}, set()
+        self.paged = set()
         self.inbox = read(root, "inbox.md")
         require(self.inbox.startswith("# Inbox\n") and self.inbox.endswith("\n")
                 and not SECRET.search(self.inbox), "Invalid inbox")
         self.notes()
         for name in available(root):
-            self.titles[name], self.rows[name] = parse(name, read(root, name))
+            raw = read(root, name)
+            self.titles[name], self.rows[name] = parse(name, raw)
+            if is_paged(raw, self.titles[name], self.rows[name]):
+                self.paged.add(name)
             for b in self.rows[name]:
                 require(b["id"] not in self.by_id, "Duplicate id " + b["id"])
                 self.by_id[b["id"]] = (name, b)
@@ -897,7 +933,12 @@ class Memory:
 
     def oversized(self):
         return [name for name, rows in self.rows.items() if not name.startswith(("archive/", "sessions/"))
-                and size(visible(rows)) > 2000]
+                and name not in self.paged and size(visible(rows)) > 2000]
+
+    def paginate(self, names):
+        for name in names:
+            self.paged.add(name)
+            self.touched.add(name)
 
     def index(self, full=False):
         notes = len(self.notes())
@@ -935,7 +976,9 @@ class Memory:
         self.check()
         result = {"INDEX.md": self.index(), "inbox.md": self.inbox}
         for name in self.touched:
-            doc = self.titles[name] + "\n\n" + "\n".join(encode(b) for b in self.rows[name])
+            rows = self.rows[name]
+            body = subject_body(rows) if name in self.paged else "\n".join(encode(b) for b in rows)
+            doc = self.titles[name] + "\n\n" + body
             require(parse(name, doc)[1] == self.rows[name], "Round-trip validation failed")
             result[name] = doc
         return result
@@ -963,30 +1006,27 @@ def init(target):
     print("Created local memory folder. No remote configured.")
 
 
-def bounded(chunks, limit):
-    remaining, omitted = limit, 0
-    for text in chunks:
-        if size(text) <= remaining:
-            sys.stdout.write(text)
-            remaining -= size(text)
-        else:
-            omitted += 1
-    if omitted:
-        print(f"{omitted} sections omitted. Narrow the search.", file=sys.stderr)
+def bounded(chunks, limit, page=1, prefix=""):
+    groups = pages(chunks, size, limit)
+    sys.stdout.write(prefix + "".join(select_page(groups, page)))
+    if len(groups) > 1:
+        print(f"Page {page} of {len(groups)}. Select with --page N.", file=sys.stderr)
 
 
 def load(root, args):
+    require(args.subject or args.page == 1, "Paging requires a subject")
     name = soul(args.context)
     core = visible(parse(name, read(root, name))[1])
     index = read(root, "INDEX.md")
     require(size(core) <= 400 and size(index) <= 400, "Core exceeds budget. Run lint.")
-    sys.stdout.write(core + index)
     if args.subject:
         path = subject(args.subject)
         require(not path.startswith("sessions/"), "Use history search for sessions")
         rows = parse(path, read(root, path))[1]
         rows = sorted((b for b in rows if active(b)), key=lambda b: b["updated"], reverse=True)
-        bounded((view(b) for b in rows), 2000)
+        bounded((view(b) for b in rows), 2000, args.page, prefix=core + index)
+    else:
+        sys.stdout.write(core + index)
 
 
 def search(root, args):
@@ -1015,7 +1055,7 @@ def search(root, args):
                 hits.append((score, b["updated"], line))
     if not hits:
         raise Empty("No matching memory")
-    bounded((h[2] for h in sorted(hits, reverse=True)), 1000)
+    bounded((h[2] for h in sorted(hits, reverse=True)), 1000, args.page)
 
 
 def show(root, args):
@@ -1095,7 +1135,9 @@ def prepare_batch(mem, data):
         require(entry["source_ref"] in mem.rows, "Unknown project in log")
     session = mem.add(entry, log=True)
     mem.check()
-    require(not mem.oversized(), "Over-budget subject. Split or archive first.")
+    # Only organize subjects changed by this checkpoint. A large unrelated
+    # file must never prevent a user from saving work on another subject.
+    mem.paginate(set(mem.oversized()) & mem.touched)
     return session, changes, dropped
 
 
@@ -1178,11 +1220,17 @@ def parser():
     cli.add_argument("--expect", help="reject a stale HEAD")
     commands = cli.add_subparsers(dest="op", required=True)
     commands.add_parser("init").add_argument("target")
-    commands.add_parser("load").add_argument("--subject")
+    loader = commands.add_parser("load")
+    loader.add_argument("--subject")
+    loader.add_argument("--page", type=int, default=1)
+    paginate = commands.add_parser("paginate", help="Preview page breaks for large subjects")
+    paginate.add_argument("--apply", action="store_true")
     commands.add_parser("head")
     recovery = commands.add_parser("recover", help="Inspect an interrupted memory save")
     recovery.add_argument("--apply", metavar="APPROVAL", help="Finish the exact previewed save")
-    commands.add_parser("changes").add_argument("since")
+    changes = commands.add_parser("changes")
+    changes.add_argument("since")
+    changes.add_argument("--page", type=int, default=1)
     verification = commands.add_parser("verify")
     verification.add_argument("id")
     verification.add_argument("--source", choices=("document", "user"), required=True)
@@ -1197,6 +1245,7 @@ def parser():
     batch.add_argument("--plan")
     batch.add_argument("--apply", action="store_true")
     find = commands.add_parser("search")
+    find.add_argument("--page", type=int, default=1)
     find.add_argument("query")
     find.add_argument("--history", action="store_true")
     find.add_argument("--proposals", action="store_true")
@@ -1236,7 +1285,7 @@ def dispatch(root, a):
         result = git(root, "log", "--format=%h %s", a.since + "..HEAD")
         if not result:
             raise Empty("No changes")
-        return bounded((line + "\n" for line in result.splitlines()), 1000)
+        return bounded((line + "\n" for line in result.splitlines()), 1000, a.page)
     if op == "load":
         return load(root, a)
     if op == "search":
@@ -1258,7 +1307,17 @@ def dispatch(root, a):
         return manual_commit(mem, a.message)
     require(not git(root, "status", "--porcelain"), "Uncommitted changes. Review them before writing.")
     message = op
-    if op == "capture":
+    if op == "paginate":
+        names = mem.oversized()
+        if not names:
+            raise Empty("No subjects need pagination")
+        for name in names:
+            print(name, size(visible(mem.rows[name])), "bytes")
+        if not a.apply:
+            return
+        require(a.expect, "Review paginate first and supply --expect REVISION")
+        mem.paginate(names)
+    elif op == "capture":
         note = clean(a.text)
         require(not NOISE.search(note), "Skip transient assistant activity")
         mem.inbox += f"- {dt.datetime.now():%Y-%m-%d %H:%M} — {note}\n"
@@ -1295,7 +1354,7 @@ def main():
             readonly = a.op in ("load", "show", "head", "search", "lint", "changes") or (a.op == "index" and a.full)
             root = a.root.resolve()
             recovery = a.op == "recover"
-            readonly = readonly or (recovery and a.apply is None)
+            readonly = readonly or (recovery and a.apply is None) or (a.op == "paginate" and not a.apply)
             with locked(root, not readonly, a.wait, recovery=recovery):
                 dispatch(root, a)
         return 0

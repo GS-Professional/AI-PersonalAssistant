@@ -57,6 +57,20 @@ Place options before the command. `--root PATH` defaults to the directory contai
 | `index --full` | Print the full active subject map without rewriting the bounded startup index. |
 | `lint` | Check structure, IDs, duplicate titles and text, links, dates, credentials, budgets and index freshness. |
 
+## Large subjects
+
+Append `--page N` to a subject load, search or changes command. The first page is 1. Read the page count on stderr, keep the original query and pin the revision on later reads. These examples assume that page two exists.
+
+```sh
+REVISION=$(./mem head)
+./mem --expect "$REVISION" load --subject projects/atlas --page 2
+./mem --expect "$REVISION" search reader --subject projects/atlas --page 2
+```
+
+Reviewed assistant checkpoints organize changed subjects automatically. A legacy file or direct `add` can leave a subject above the page budget. In a clean working folder, preview the affected names and sizes with `./mem paginate`. Review them, then run `./mem --expect "$REVISION" paginate --apply` using the revision from before the preview. This saves Markdown page breaks and rebuilds the index in one commit. Run `./mem lint` afterwards. Profiles keep their separate 400-byte limit. Move secondary preferences into a suitable subject when needed.
+
+Use the current trusted executable for every writer. For a folder created by an older version, run `python3 mem --root "$VAULT"` from the software checkout in place of `./mem`. The embedded script does not update automatically. See [offline transfers](continuity.md) for compatibility checks.
+
 ## Write and review
 
 | Command | Purpose |

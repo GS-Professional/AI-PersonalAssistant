@@ -214,10 +214,12 @@ def lookup(engine, root, project, context, mode, query, page):
     for path in files:
         if not engine.endpoint_in_scope(path, context, project):
             continue
-        rows = engine.parse(path, engine.read(root, path))[1]
+        raw = engine.read(root, path)
+        title, rows = engine.parse(path, raw)
         if mode == "health":
             limit = 400 if path == engine.soul(context) else BUDGET
-            pressure += engine.size(engine.visible(rows)) >= limit * 4 // 5
+            if engine.size(engine.visible(rows)) >= limit * 4 // 5:
+                pressure += not engine.is_paged(raw, title, rows)
         for row in rows:
             key = row["id"]
             engine.require(key not in records, "Duplicate ID in memory scope")
