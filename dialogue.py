@@ -16,6 +16,7 @@ READS = (
 EDITS = (
     ("complete", r"mark (.+?) (?:as )?(?:done|complete)"),
     ("complete", r"complete (.+)"),
+    ("estimate", r"estimate (.+?) at ([0-9]{1,4}) (?:min|minutes?)"),
     ("priority", r"make (.+?) (high|normal|low) priority"),
     ("priority", r"set (?:the )?priority (?:of|for) (.+?) to (high|normal|low)"),
     ("due", r"(?:move|set) (?:the )?(?:deadline|due date) (?:of|for) (.+?) to (.+)"),
@@ -25,9 +26,9 @@ EDITS = (
     ("repeat", r"repeat (.+?) (daily|weekly|monthly)"),
     ("depends", r"make (.+?) depend on (.+)"),
 )
-CLEAR = {"deadline": "due", "due date": "due", "follow-up": "followup", "recurrence": "repeat"}
+CLEAR = {"deadline": "due", "due date": "due", "follow-up": "followup", "recurrence": "repeat", "estimate": "estimate"}
 ACTION = re.compile(r"(?:add|create) (?:a )?task\b|mark\b|complete\b|make .+ (?:priority|due |depend on )|repeat\b|follow up on\b"
-                    r"|(?:set|move|clear) (?:the |its )?(?:deadline|due date|priority|follow-up|recurrence)\b", re.I)
+                    r"|estimate\b|(?:set|move|clear) (?:the |its )?(?:deadline|due date|priority|follow-up|recurrence|estimate)\b", re.I)
 
 
 def resolve_date(value, today):
@@ -71,7 +72,7 @@ def parse(text, today):
         title = match[1].strip().rstrip(".")
         return "create", title, {"text": match[2] or title, **({"due": due} if due else {})}
     line = line.rstrip(".!")
-    if match := re.fullmatch(r"clear (?:the )?(deadline|due date|follow-up|recurrence) for (.+)", line, re.I):
+    if match := re.fullmatch(r"clear (?:the )?(deadline|due date|follow-up|recurrence|estimate) for (.+)", line, re.I):
         return CLEAR[match[1].lower()], match[2], "none"
     for op, pattern in EDITS:
         if match := re.fullmatch(pattern, line, flags=re.I):

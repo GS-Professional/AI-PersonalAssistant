@@ -70,6 +70,9 @@ The automatic lookup checks up to 25 commits touching the project along the main
 | `Add task TITLE: DETAIL` or `Mark TITLE done` | Stage a [task request in English](dialogue.md). Use `/undo-task` for the latest staged new task. |
 | `/handoff [FULL_REVISION]` | Show a [portable snapshot](portability.md) of the saved primary project. Supply an earlier revision to include change counts. Staged notes remain local. |
 | `/resume` or `continue` | Present the current project handoff. The slash command always stays local. Natural language can invoke an enabled planner. |
+| `/brief`, `/prepare TITLE` | Get a [current standup or task handoff](workflows.md#resume-in-a-fresh-chat). Append `--page N` for more. |
+| `/step REF MINUTES [AFTER ...] \| TITLE \| DETAIL` | Stage a [connected work plan](workflows.md). Undo with `/undo-step` or clear with `/steps none`. |
+| `/estimate ID MINUTES`, `/schedule MINUTES` | Stage a task duration or read a proposed work sequence. Use `/estimate ID none` to clear an estimate. |
 | `/today`, `/week`, `/followups`, `/attention`, `/overview`, `/goals` | Read local [daily views](daily.md) across the host-selected projects. |
 | `/due ID YYYY-MM-DD` | Stage a deadline. Use `none` to clear it. |
 | `/followup ID YYYY-MM-DD` | Set a one-time check-in independent of the deadline. Use `none` to clear it. |
@@ -103,7 +106,8 @@ The automatic lookup checks up to 25 commits touching the project along the main
 | `/review` or `save memory` | Prepare a preview including changes, conflicts, skipped notes and read IDs. |
 | `/save` | In an interactive terminal, ask for approval of the current preview. |
 | `/local` | Disable model callbacks until exit. Keep staged notes, clear the last result and require a fresh review. |
-| `/reload` or `load memory` | Refresh the pinned revision. Retain notes, new task drafts and new goal text. Clear staged personal memory actions, maintenance actions, goal archive targets, old edit targets, staged task settings, question numbers, read IDs and approvals. |
+| `load memory` | Show the selected core and primary project brief. With unsaved edits it keeps the current revision and refuses stale reads. |
+| `/reload` | Refresh the pinned revision. Retain notes, new task drafts and new goal text. Clear staged plan steps, personal memory actions, maintenance actions, goal archive targets, old edit targets, task settings, question numbers, read IDs and approvals. |
 | `/quit` | Exit without saving. |
 
 For example, suppose question 2 asks whether TSV should replace CSV, whose active ID is `m_k3f9qa`. Once the user confirms that decision, stage both changes together.

@@ -18,6 +18,8 @@ import extraction
 import personal
 import planning
 import quality
+import routines
+import workplan
 
 # Import the trusted sibling CLI, never executable code from a supplied memory root.
 _loader = SourceFileLoader("memory_engine", str(Path(__file__).resolve().with_name("mem")))
@@ -109,12 +111,16 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
     path = engine.subject("projects/" + engine.slug(project))
     profile = engine.soul(context)
     require(mode in {"auto", "resume", "tasks", "plan", "next", "search", "preferences", "history", "skip", "questions",
-                     "audit", "related", "trace", "impact", "inbox", "session", "sessions", *daily.MODES, *personal.MODES},
+                     "audit", "related", "trace", "impact", "inbox", "session", "sessions", "schedule", "brief",
+                     *daily.MODES, *personal.MODES},
             "Unknown mode")
     if mode == "auto":
         episode = episodes.query(question, project)
         recall = personal.recall_query(question)
-        if episode:
+        routine = routines.query(question, project)
+        if routine:
+            mode, question = routine
+        elif episode:
             mode, question = episode
         elif recall:
             mode, question = "recall", recall
@@ -146,7 +152,12 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
                 result["answer"] += (f"\nProject questions {questions} (/questions)"
                                      f" · shared captures {captures} (/inbox)")
             return {**result, "project": project, "context": context, "revision": revision}
-        if mode in daily.MODES:
+        if mode == "brief":
+            notes = engine.inbox_notes(engine.read(root, "inbox.md"))
+            result = routines.brief(engine, project, local_rows(root, path), len(pending_questions(notes, project)),
+                                    page, engine.dt.date.today().isoformat())
+            return {**result, "project": project, "context": context, "revision": revision}
+        if mode in (*daily.MODES, "schedule"):
             names = daily.scope(engine, project, include_projects)
             goals = local_rows(root, engine.goals(context)) if mode in ("goals", "today", "attention", "week", "focus") else []
             projects = {name: ([], 0) for name in names}
@@ -155,7 +166,9 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
                 for name in names:
                     rows = local_rows(root, engine.subject("projects/" + name))
                     projects[name] = (rows, len(pending_questions(notes, name)))
-            result = daily.agenda(engine, projects, goals, mode, page, engine.dt.date.today().isoformat())
+            today = engine.dt.date.today().isoformat()
+            result = (routines.schedule(engine, projects, question, page, today) if mode == "schedule"
+                      else daily.agenda(engine, projects, goals, mode, page, today))
             return {**result, "context": context, "projects": list(names), "revision": revision}
         if mode == "questions":
             notes = [line for line in engine.read(root, "inbox.md").splitlines()[1:] if line]
@@ -231,6 +244,8 @@ def answer(root, project, context, question="", mode="auto", *, include_excerpts
             label += row["status"].capitalize() + " · "
         line = f"{label}{row['title']} — {row['text']} [{row['id']}]"
         if task_state(row):
+            if "minutes" in row:
+                line += f" · {row['minutes']} min"
             if "due" in row:
                 line += f" · due {row['due']}"
             if "repeat" in row:
@@ -363,9 +378,11 @@ def build_plan(memory, project, payload):
     """Translate reviewed events into the same actions used by mem consolidate."""
     engine.options(payload, ("revision", "project", "context"),
                    ("revision", "project", "context", "summary", "events", "read", "resolve", "planning",
-                    "goals", "maintenance", "personal", "inbox"))
+                    "goals", "maintenance", "personal", "inbox", "steps"))
     require(payload["revision"] == engine.head(memory.root), "Stale revision. Reload before review.")
     require(payload["project"] == project and payload["context"] == memory.context, "Scope mismatch")
+    if "steps" in payload:
+        return workplan.build(engine, memory, project, payload)
     if "inbox" in payload:
         return consolidation.plan(engine, memory, project, payload, candidate, topic)
     require("events" in payload and "summary" in payload, "Expected events and summary")
@@ -603,6 +620,11 @@ def main():
     cli.add_argument("--context", default="default")
     commands = cli.add_subparsers(dest="command", required=True)
     commands.add_parser("plan").add_argument("--page", type=int, default=1)
+    commands.add_parser("brief").add_argument("--page", type=int, default=1)
+    schedule = commands.add_parser("schedule")
+    schedule.add_argument("id", metavar="MINUTES")
+    schedule.add_argument("--page", type=int, default=1)
+    schedule.add_argument("--include-project", action="append", default=[])
     commands.add_parser("audit").add_argument("--page", type=int, default=1)
     links = commands.add_parser("related")
     links.add_argument("id")

@@ -27,7 +27,7 @@ def descriptor(name, description, fields, required):
             "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}}
 
 
-def catalog(drafts):
+def catalog(drafts, assistant_tools=False):
     rev = {"type": "string", "pattern": "^" + handoff.REVISION + "$"}
     page = {"type": "integer", "minimum": 1}
     tools = [
@@ -39,6 +39,39 @@ def catalog(drafts):
         descriptor("memory_plan", "Inspect task order, blockers and dependencies.",
                    {"revision": rev, "page": page}, ["revision"]),
     ]
+    if assistant_tools:
+        task = {"type": "string", "pattern": "^" + engine.ID + "$"}
+        minutes = {"type": "integer", "minimum": 1, "maximum": 1440}
+        tools.extend([
+            descriptor("memory_brief", "Read a cited standup for this project only.",
+                       {"revision": rev, "page": page}, ["revision"]),
+            descriptor("memory_schedule", "Propose a sequence of estimated project tasks within a minute budget.",
+                       {"revision": rev, "page": page, "minutes": minutes}, ["revision", "minutes"]),
+            descriptor("memory_trace", "Explain saved prerequisites for a current task ID.",
+                       {"revision": rev, "id": task}, ["revision", "id"]),
+            descriptor("memory_impact", "Show what depends on a current task ID.",
+                       {"revision": rev, "id": task}, ["revision", "id"]),
+            descriptor("memory_record", "Read one current project record with its warnings.",
+                       {"revision": rev, "id": task}, ["revision", "id"]),
+            descriptor("memory_prepare", "Read one task, direct prerequisites and possible keyword matches.",
+                       {"revision": rev, "id": task, "page": page}, ["revision", "id"]),
+        ])
+        if drafts:
+            iso = {"type": "string", "format": "date"}
+            step = {"type": "object", "additionalProperties": False, "required": list(api.workplan.REQUIRED),
+                    "properties": {"ref": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "maxLength": 64},
+                                   "title": {"type": "string", "maxLength": 80},
+                                   "text": {"type": "string", "maxLength": 360}, "minutes": minutes,
+                                   "priority": {"type": "string", "enum": list(engine.PRIORITIES)},
+                                   "due": iso, "followup": iso,
+                                   "repeat": {"type": "string", "enum": list(engine.CADENCES)},
+                                   "after": {"type": "array", "maxItems": 8, "uniqueItems": True,
+                                             "items": {"type": "string", "maxLength": 64}}}}
+            tools.append(descriptor("memory_propose_plan",
+                                    "Draft new tasks only. Use temporary ref labels or current task IDs in after. "
+                                    "Return the unsaved packet for human review.",
+                                    {"revision": rev, "steps": {"type": "array", "minItems": 1, "maxItems": 24,
+                                                                "items": step}}, ["revision", "steps"]))
     if drafts:
         tools.append(descriptor("memory_draft", "Package explicit user notes for separate local review. No save.",
                                 {"revision": rev, "notes": {"type": "array", "minItems": 1, "maxItems": 24,
@@ -59,9 +92,9 @@ def tool_error(text):
 
 
 class Server:
-    def __init__(self, root, project, context, drafts=False):
+    def __init__(self, root, project, context, drafts=False, assistant_tools=False):
         self.scope = (Path(root).resolve(), engine.slug(project), engine.slug(context))
-        self.tools = catalog(drafts)
+        self.tools = catalog(drafts, assistant_tools)
         self.started = self.ready = False
 
     def invoke(self, name, args):
@@ -76,13 +109,31 @@ class Server:
         engine.require(isinstance(revision, str) and re.fullmatch(handoff.REVISION, revision), "Invalid revision")
         if name == "memory_handoff":
             return handoff.snapshot(*self.scope, page=page, expected=revision)
+        if "id" in args:
+            engine.require(isinstance(args["id"], str) and re.fullmatch(engine.ID, args["id"]), "Invalid ID")
+        if name == "memory_record":
+            return handoff.snapshot(*self.scope, ids=[args["id"]], expected=revision)
+        if name == "memory_prepare":
+            return handoff.snapshot(*self.scope, task=args["id"], expected=revision, page=page)
+        if name == "memory_propose_plan":
+            _, project, context = self.scope
+            packet = {"format": api.workplan.FORMAT, "project": project, "context": context, **args}
+            # Validate against the bound revision. The local preview includes private counts
+            # and must never be sent back to the client.
+            handoff.review_packet(*self.scope, packet)
+            return {"status": "unsaved", "packet": packet}
         if name == "memory_draft":
             _, project, context = self.scope
             packet = {"format": handoff.FORMAT, "project": project, "context": context, **args}
             payload = handoff.validate_packet(project, context, packet)
             result = api.prepare_events(*self.scope, payload)
             return {"status": "unsaved", "packet": packet, "skipped": len(result["skipped"])}
-        if name == "memory_search":
+        if name == "memory_schedule":
+            engine.require(type(args["minutes"]) is int, "Invalid duration")
+            result = api.answer(*self.scope, str(args["minutes"]), "schedule", page=page)
+        elif name in ("memory_trace", "memory_impact", "memory_brief"):
+            result = api.answer(*self.scope, args.get("id", ""), name.removeprefix("memory_"), page=page)
+        elif name == "memory_search":
             query = engine.clean(args["query"])
             handoff.screen(query)
             result = api.answer(*self.scope, query, "search", page=page)
@@ -189,9 +240,10 @@ def main():
     parser.add_argument("--project", required=True)
     parser.add_argument("--context", default="default")
     parser.add_argument("--allow-drafts", action="store_true")
+    parser.add_argument("--assistant-tools", action="store_true", help="Enable project briefing and scheduling")
     args = parser.parse_args()
     try:
-        server = Server(args.root, args.project, args.context, args.allow_drafts)
+        server = Server(args.root, args.project, args.context, args.allow_drafts, args.assistant_tools)
     except engine.Refusal as error:
         parser.error(str(error))
     serve(server, sys.stdin.buffer, sys.stdout)

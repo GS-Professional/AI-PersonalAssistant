@@ -88,3 +88,19 @@ Run [mcp_server.py](../mcp_server.py) as a subprocess of a trusted client. This 
 Only the host selects paths, project and context. The server exposes no approval, write, history, profile, provider or shell tool. A client with separate filesystem or shell privileges may have broader access. The subprocess makes no model calls. Its client can send tool results to a provider, so authorize the destination before connecting. The draft tool returns the proposed notes for local review, including any skipped by classification. It never returns a commit digest.
 
 The adapter implements a small synchronous tools subset using newline-delimited JSON-RPC with a 64 KiB input limit per line. It accepts the 2025-06-18 and 2025-11-25 initialization flow and 2026-07-28 request metadata and discovery. It has no HTTP listener or remote authentication. [Transport](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio), [versioning](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) and [earlier lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle) describe the protocol. [Local tests](../tests/test_portability.py) send messages over pipes and exercise stale reads, malformed frames, scope boundaries and terminal review. Compatibility with specific hosted products remains unverified.
+
+## Optional assistant tools
+
+Add `--assistant-tools` to the server arguments to expose extra project views. All require the full revision from `memory_handoff`. Only the host can enable these tools. The server still exposes no save or calendar export operation.
+
+| Tool | Additional arguments | Result |
+| --- | --- | --- |
+| `memory_brief` | Optional `page` | Project standup, including blockers and suggested work |
+| `memory_prepare` | Current task `id` and optional `page` | Task, direct prerequisites and possible keyword matches |
+| `memory_record` | Current record `id` | Single active project record and warnings |
+| `memory_trace` | Current task `id` | Saved prerequisites |
+| `memory_impact` | Current task `id` | Downstream effects of a task |
+| `memory_schedule` | `minutes` and optional `page` | Proposed sequence within a budget of 1 to 1,440 minutes |
+| `memory_propose_plan` | `steps` and the additional host flag `--allow-drafts` | Unsaved [plan packet](workflows.md#return-a-proposed-plan) for independent local review |
+
+With both opt-ins enabled, the client can draft notes or a plan. Task creation, changes to saved records and confirmation stay under separate local control. The new tools use the primary project alone. Cross-project scheduling is available through the trusted local assistant.

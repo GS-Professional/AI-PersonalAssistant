@@ -89,6 +89,7 @@ class Session:
         self._classifier = classifier
         self._notes = []
         self._new_tasks = []
+        self._steps = []
         self._personal = []
         self._inbox = []
         self._replace = {}
@@ -124,13 +125,14 @@ class Session:
     def reload(self):
         opening = self._snapshot(refresh=True)
         self.revision = opening["revision"]
-        if (self._resolve or self._replace or self._planning or self._maintenance or self._personal or self._inbox
+        if (self._resolve or self._replace or self._planning or self._maintenance or self._personal or self._inbox or self._steps
                 or any(g["op"] != "add" for g in self._goals)):
             opening["notice"] = "Check record IDs and question numbers again. Explicit edit targets cleared."
         self._goals = [g for g in self._goals if g["op"] == "add"]
         self._read.clear()
         # Inbox line numbers and explicit targets belong to the old revision.
         self._inbox.clear()
+        self._steps.clear()
         self._resolve.clear()
         self._planning.clear()
         self._maintenance.clear()
@@ -143,7 +145,7 @@ class Session:
 
     def _read_tool(self, mode, query="", page=1):
         result = api.answer(*self._scope, query, mode, include_excerpts=True, page=page,
-                            include_projects=self.projects[1:] if mode in api.daily.MODES else ())
+                            include_projects=self.projects[1:] if mode in (*api.daily.MODES, "schedule") else ())
         require(result["revision"] == self.revision, "Memory changed. Reload and review again.")
         return result
 
@@ -180,6 +182,12 @@ class Session:
         query = engine.clean(text, maximum=500)
         require(not api.extraction.SENSITIVE.search(query), "Omit sensitive data")
         phrase = engine.norm(query).rstrip("?!.,")
+        prepare = re.fullmatch(r"(?:please )?prepare me for (.+)", phrase)
+        if prepare:
+            return handoff.snapshot(*self._scope, expected=self.revision, task=prepare[1])
+        routine = api.routines.query(query, self.project)
+        if routine:
+            return self._read_tool(*routine)
         episode = api.episodes.query(query, self.project)
         if episode:
             return self._read_tool(*episode)
@@ -360,16 +368,17 @@ class Session:
     def _state(self):
         return (self.revision, deepcopy(self._notes), self._resolve.copy(), self._replace.copy(),
                 self._read.copy(), deepcopy(self._planning), deepcopy(self._goals), deepcopy(self._maintenance),
-                deepcopy(self._new_tasks), deepcopy(self._personal), self._inbox.copy())
+                deepcopy(self._new_tasks), deepcopy(self._personal), self._inbox.copy(), deepcopy(self._steps))
 
     @property
     def unsaved(self):
         return sum(map(len, (self._notes, self._new_tasks, self._resolve, self._planning, self._goals,
-                             self._maintenance, self._personal, self._inbox)))
+                             self._maintenance, self._personal, self._inbox, self._steps)))
 
     def discard(self):
         self._last = None
         self._inbox.clear()
+        self._steps.clear()
         self._new_tasks.clear()
         self._personal.clear()
         self._notes.clear()
@@ -386,6 +395,12 @@ class Session:
         self._pending = None
         staged = self._state()
         scope = {"project": self.project, "context": self.context, "revision": self.revision}
+        if self._steps:
+            require(self.unsaved == len(self._steps), "Review steps separately or clear them with /steps none.")
+            proposal = {**scope, "steps": deepcopy(self._steps)}
+            review = api.checkpoint(*self._scope, proposal)
+            self._pending = (proposal, review.pop("digest"))
+            return review
         if self._inbox:
             require(self.unsaved == len(self._inbox), "Review inbox captures separately. Use /consolidate none.")
             proposal = {**scope, "inbox": self._inbox.copy()}
@@ -473,6 +488,11 @@ class Session:
             elif command == "/priority":
                 require(len(values) == 1 and values[0] in engine.PRIORITIES, "Use /priority ID high|normal|low")
                 edit["priority"] = values[0]
+            elif command == "/estimate":
+                require(len(values) == 1 and (values[0] == "none" or
+                        (re.fullmatch("[0-9]{1,4}", values[0]) and 1 <= int(values[0]) <= 1440)),
+                        "Use /estimate ID MINUTES or /estimate ID none")
+                edit["minutes"] = None if values[0] == "none" else int(values[0])
             elif command in ("/due", "/followup"):
                 require(len(values) == 1 and (values[0] == "none" or engine.valid_date(values[0])),
                         f"Use {command} ID YYYY-MM-DD or {command} ID none")
@@ -534,6 +554,10 @@ class Session:
         if command in ("/sessions", "/session"):
             when, page = page_argument(argument)
             return self._read_tool(command[1:], when, page)
+        if command in ("/brief", "/schedule"):
+            query, page = page_argument(argument)
+            require(command == "/schedule" or not query, "Use /brief [--page N]")
+            return self._read_tool(command[1:], query, page)
         if command == "/changes":
             since, page = page_argument(argument)
             return self._changes(since or None, page)
@@ -543,6 +567,9 @@ class Session:
             require(result["revision"] == self.revision, "Memory changed. Reload and review again.")
             self._last = None
             return result
+        if command == "/prepare":
+            target, page = page_argument(argument)
+            return handoff.snapshot(*self._scope, task=target, page=page, expected=self.revision)
         if command in ("/trace", "/impact"):
             result = self._read_tool(command[1:], engine.clean(argument))
             return self._remember_result(result)
@@ -576,7 +603,21 @@ class Session:
                 self._maintenance.append(change)
             self._pending = None
             return {"status": "staged", "maintenance": deepcopy(self._maintenance)}
-        if command in ("/priority", "/depends", "/unplan", "/due", "/followup", "/repeat", "/complete"):
+        if command in ("/step", "/steps", "/undo-step"):
+            if command == "/step":
+                require(len(self._steps) == self.unsaved and len(self._steps) < 24, "Review other edits first")
+                step = api.workplan.parse_step(engine, argument)
+                require(all(s["ref"] != step["ref"] for s in self._steps), "Use a distinct step label")
+                self._steps.append(step)
+            elif command == "/undo-step":
+                require(not argument and self._steps, "No step to undo")
+                self._steps.pop()
+            else:
+                require(argument == "none", "Use /steps none to clear steps")
+                self._steps.clear()
+            self._pending = None
+            return {"status": "staged", "steps": deepcopy(self._steps)}
+        if command in ("/priority", "/depends", "/unplan", "/due", "/followup", "/repeat", "/complete", "/estimate"):
             return self._stage_plan(command, argument)
         if command.removeprefix("/") in api.daily.MODES and command.startswith("/"):
             require(not argument or argument.isdecimal(), "Use a page number only")
@@ -636,11 +677,21 @@ class Session:
             return {"status": "staged", "notes": [n["text"] for n in self._notes],
                     "personal": deepcopy(self._personal),
                     "new_tasks": deepcopy(self._new_tasks),
+                    "steps": deepcopy(self._steps),
                     "inbox": self._inbox.copy(),
                     "replacements": self._replace.copy(), "resolve": sorted(self._resolve),
                     "planning": deepcopy(list(self._planning.values())), "goals": deepcopy(self._goals),
                     "maintenance": deepcopy(self._maintenance)}
-        if command == "/reload" or phrase == "load memory":
+        if phrase == "load memory":
+            # A read request must not discard a pending approval or staged task targets.
+            if self.unsaved:
+                opening = self._snapshot(refresh=True)
+                require(opening["revision"] == self.revision, "Memory changed. Check /notes before /reload.")
+            else:
+                opening = self.reload()
+            return {**opening, "projects": list(self.projects), "staged": self.unsaved,
+                    "brief": self._read_tool("brief")}
+        if command == "/reload":
             return self.reload()
         if command == "/review" or phrase == "save memory":
             return self.review()
@@ -662,6 +713,10 @@ class Session:
 
 
 HELP = """Ask a project question or use /resume, /tasks, /questions, /search TERMS,
+ /brief for a standup or /schedule MINUTES for a proposed work sequence. Append --page N for more.
+ /prepare TASK shows direct prerequisites and related project records. Use an exact title or ID.
+ /step REF MINUTES [AFTER ...] | TITLE | DETAIL builds a plan. Use /undo-step or /steps none to cancel.
+ /estimate ID MINUTES sets a duration. Use none to clear it.
  /history TERMS or /preferences. Use /note TEXT to stage a user statement.
  /sessions lists project checkpoints. /session [ID|YYYY-MM-DD|today|yesterday] recalls saved changes.
  Append --page N for more search results, tasks, questions, history, sessions or handoff records.
@@ -745,7 +800,7 @@ def main():
             print("".join(c if c.isprintable() or c == "\n" else ascii(c)[1:-1] for c in data["answer"]))
             if data.get("pages", 1) > 1 and data.get("mode") in ("search", "tasks", "resume", "history"):
                 print(f"Page {data['page']} of {data['pages']}. Select with --page N.")
-            elif data.get("omitted") and data.get("mode") not in ("plan", "next", "audit", "related", "handoff", "changes", "session", "sessions",
+            elif data.get("omitted") and data.get("mode") not in ("plan", "next", "audit", "related", "handoff", "changes", "session", "sessions", "brief", "schedule",
                                                                 "trace", "impact", *api.daily.MODES, *api.personal.MODES):
                 print("Additional matches omitted. Try a narrower lookup.")
         elif interactive and "help" in data:

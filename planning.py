@@ -74,6 +74,8 @@ def analyze(engine, rows, questions, today=None):
         deps = engine.dependencies(row)
         refs = [tasks[d]["id"] for d in deps if d in tasks]
         reasons = [priorities[priority[key]] + " priority"]
+        if "minutes" in row:
+            reasons.append(row["minutes"] + " min")
         if row.get("due"):
             reasons.append(f"due {row['due']}")
         if "repeat" in row:
@@ -110,6 +112,7 @@ def analyze(engine, rows, questions, today=None):
         line = f"{label} · {title} [{row['id']}] — {description(row, title)}\n  " + ", ".join(reasons)
         add(row, group, line, refs, priority=priorities[priority[key]], due=row.get("due"),
             repeat=row.get("repeat"), followup=row.get("followup"),
+            minutes=int(row["minutes"]) if "minutes" in row else None,
             effective_due=deadlines[key], updated=row["updated"], title=title,
             effective_priority=priorities[effective[key]], downstream=len(downstream[key]))
 

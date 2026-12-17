@@ -18,6 +18,8 @@ python3 assistant.py --root "$VAULT" --project atlas --context work questions
 | Operation | Result |
 | --- | --- |
 | `resume` | Goal, progress, blockers, next action, tasks and decisions. The most useful current items appear first. |
+| `brief [--page N]` | A local project standup with current evidence and suggested work. |
+| `schedule MINUTES [--include-project SLUG] [--page N]` | [Time-budgeted sequence](workflows.md#how-a-schedule-is-built) from saved estimates and prerequisites. |
 | `sessions [YYYY-MM-DD]` | List saved checkpoints associated with this project. |
 | `session [WHEN]` | Reconstruct [historical activity](session.md#session-history) by checkpoint ID, date, `today`, `yesterday` or `last`. |
 | `tasks` | Open and blocked tasks plus current blocker and next-action records. Completed tasks remain available in resume. |

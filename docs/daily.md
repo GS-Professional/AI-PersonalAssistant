@@ -6,6 +6,8 @@ The briefing is local and read-only. It uses saved records from one Git revision
 
 ## Choose the scope
 
+For a single project's status and decisions, use `/brief`. If you know your available time, `/schedule 45` uses saved task durations across the selected projects. See [scheduling](workflows.md#how-a-schedule-is-built) and [calendar export](calendar.md).
+
 The selected project is the only project the session can edit. The host can include up to 15 additional projects for daily views. Retain the same scope for the session. Use the [fictional project walkthrough](session.md#try-a-fictional-handoff) for a disposable example.
 
 ```sh

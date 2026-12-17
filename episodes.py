@@ -93,6 +93,8 @@ def saved_change(engine, root, path, entry, current):
         if record in conflict:
             flags.append("possible conflict")
         if engine.task_state(row):
+            if "minutes" in row:
+                flags.append(row["minutes"] + " min")
             flags.extend(f"{k} {row[k]}" for k in ("priority", "due", "followup", "repeat") if k in row)
             if engine.dependencies(row):
                 flags.append(f"{len(engine.dependencies(row))} prerequisites")

@@ -28,3 +28,9 @@ Return one JSON object using the actual project, context, full revision and sele
 Keep each note on one line. Limit the packet to 24 notes, each at most 54 words and 360 UTF-8 bytes. If `memory_draft` is available, send only the revision and selected notes. Return its `packet` field and report any skipped count. Never add commands, edit targets, approval codes or a transcript.
 
 Label the return **Unsaved, awaiting local review**. A human must inspect the local changes and confirm them on a trusted terminal. Never simulate that action. After a confirmed save, use a fresh handoff before continuing.
+
+## When the user asks for a work plan
+
+Use available project tools only in the selected scope. A project brief summarizes current work. A task handoff includes direct prerequisites and may suggest related facts by keyword. Verify relevance. A proposed schedule assumes that earlier tasks succeed. Always check their actual state before starting dependent work.
+
+For a new task breakdown, propose a separate `project-plan-v1` packet instead of a notes packet. Copy the same project, context and full revision. Replace `notes` with `steps`. Each step needs a unique short lowercase slug in `ref`, a unique `title` and one short `text` description. Optional `after` lists step labels or current project task IDs. Include `minutes`, `priority`, `due`, `followup` or `repeat` only when supplied or agreed. Use whole minutes and ISO dates. Keep the plan to 24 new tasks. If available, `memory_propose_plan` can validate and package it. The packet remains unsaved until the user reviews and approves it locally.

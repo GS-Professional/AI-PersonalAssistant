@@ -25,7 +25,7 @@ LEVELS = ("high", "medium", "low")
 GROUPS = ("people", "projects", "knowledge", "workflows", "sessions")
 REQUIRED = "id kind about source confidence created updated last_read status".split()
 CADENCES = ("daily", "weekly", "monthly")
-PLAN_FIELDS = ("task_id", "priority", "depends_on", "due", "followup", "repeat", "repeat_anchor")
+PLAN_FIELDS = ("task_id", "priority", "depends_on", "due", "followup", "repeat", "repeat_anchor", "minutes")
 EXTRA = "supersedes superseded_by source_ref reason goal_project progress target".split() + list(PLAN_FIELDS)
 TASK = re.compile(r"^Task \[(open|blocked|done)\] (.+)$")
 PRIORITIES = ("high", "normal", "low")
@@ -487,6 +487,9 @@ def validate(b, name):
         require(re.fullmatch(ID, task_key(b)) and b.get("priority", "normal") in PRIORITIES,
                 "Invalid task ID or priority")
         require("due" not in b or valid_date(b["due"]), "Expected a due date in YYYY-MM-DD")
+        if "minutes" in b:
+            require(re.fullmatch(r"[1-9][0-9]{0,3}", b["minutes"]) and int(b["minutes"]) <= 1440,
+                    "Estimate must be 1 to 1440 minutes")
         if "followup" in b:
             require(task_state(b) != "done" and valid_date(b["followup"]), "Invalid follow-up date")
         if "repeat" in b or "repeat_anchor" in b:
@@ -793,16 +796,25 @@ class Memory:
             refs = [{"id": tasks[d]["id"], "title": tasks[d]["title"]} if d in tasks
                     else {"unavailable": d} for d in dependencies(b)]
             return {"priority": b.get("priority", "normal"), "depends_on": refs,
+                    "minutes": int(b["minutes"]) if "minutes" in b else None,
                     **{k: b.get(k) for k in ("due", "repeat", "repeat_anchor", "followup")}}
 
         for edit in edits:
-            options(edit, ("id",), ("id", "priority", "depends_on", "due", "repeat", "followup"))
+            options(edit, ("id",), ("id", "priority", "depends_on", "due", "repeat", "followup", "minutes"))
             key = edit["id"]
             require(isinstance(key, str) and key in current and key not in seen and len(edit) > 1,
                     "Expected a unique current task ID in this project")
             seen.add(key)
             b = current[key]
             before = settings(b)
+            if "minutes" in edit:
+                value = edit["minutes"]
+                require(task_state(b) != "done", "Estimate an unfinished task")
+                if value is None:
+                    b.pop("minutes", None)
+                else:
+                    require(type(value) is int and 1 <= value <= 1440, "Use 1 to 1440 minutes")
+                    b["minutes"] = str(value)
             if "due" in edit:
                 if edit["due"] is None:
                     b.pop("due", None)

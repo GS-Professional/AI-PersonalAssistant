@@ -21,6 +21,8 @@ Imagine a project called **Atlas**. You chose CSV because an offline reader need
 | “What did we do last session?” | Changes saved at that checkpoint, with citations and warnings if a decision changed later. |
 | “What did we use before?” | The superseded CSV decision, clearly marked as history. |
 | “What should I work on next?” | A ready task, ranked using saved priorities, deadlines and prerequisites. |
+| “I have 45 minutes, what can I do?” | A sequence of estimated tasks that fit, with dependencies and time left over. |
+| “Prepare me for Exports.” | The current task, its direct prerequisites and potentially relevant project decisions. |
 | “What is my home address?” | If the folder has no evidence, the assistant says so. |
 
 The assistant remembers what you choose to save. It does not record entire conversations. You can inspect the evidence, correct a claim, review a proposed change or discard it.
@@ -30,6 +32,9 @@ The assistant remembers what you choose to save. It does not record entire conve
 | Capability | Try in a session | Guide |
 | --- | --- | --- |
 | Resume work and check evidence | `continue`, `/search exports`, `/history CSV` | [Sessions](docs/session.md) |
+| Start with a project briefing | `load memory`, `/brief`, `/prepare Exports` | [Project workflows](docs/workflows.md#resume-in-a-fresh-chat) |
+| Save a connected plan in one review | `/step`, `/review`, `/save` | [Work plans](docs/workflows.md#start-a-project) |
+| Fit tasks into available time | `/estimate ID 20`, `/schedule 45` | [Scheduling](docs/workflows.md#how-a-schedule-is-built) · [Calendar export](docs/calendar.md) |
 | See what changed in the project | `/changes`, `/changes FULL_REVISION` | [Project changes](docs/session.md#project-changes) |
 | Look back at a saved session | `/sessions`, `/session yesterday` | [Session history](docs/session.md#session-history) |
 | Plan around blockers | `/next`, `/plan`, `/trace Release`, `/impact Parser` | [Planning](docs/planning.md) · [Task dialogue](docs/dialogue.md) |
@@ -73,6 +78,7 @@ graph TD
 | Recall and quality | [personal.py](personal.py) · [quality.py](quality.py) | Rank keyword matches, follow approved links and flag possible contradictions or stale facts. |
 | History and recovery | [episodes.py](episodes.py) · [vault.py](vault.py) | Reconstruct saved sessions from Git and verify offline backups in a separate checkout. |
 | Planning | [planning.py](planning.py) · [daily.py](daily.py) · [dialogue.py](dialogue.py) | Resolve prerequisites, rank ready work, track goals and interpret supported English task requests. |
+| Work sessions | [workplan.py](workplan.py) · [routines.py](routines.py) · [calendar_export.py](calendar_export.py) | Validate multi-step plans, build project briefs, schedule estimated tasks and export reviewed calendar files. |
 | External interfaces | [handoff.py](handoff.py) · [mcp_server.py](mcp_server.py) · [providers.py](providers.py) | Export a project snapshot, serve local MCP tools or optionally request model assistance. |
 
 ### Inside the private folder
@@ -134,6 +140,18 @@ The answer should identify the missing fixture and cite the CSV decision. Docume
 
 **4. Check what changed.** Stage `/note We switched to TSV for exports because tabs preserve commas.` Review the replacement with `/review`, then use `/save` and confirm. Enter `/changes` to see the new TSV decision and its ID. Use `/history CSV` to inspect the earlier choice.
 
+### From a plan to a work session
+
+Suppose you have 45 minutes and these three tasks. The assistant schedules the first two in order and leaves five minutes free. Testing can start once the export succeeds and you have time for it.
+
+| Task | Estimate | Required work | Proposed timing |
+| --- | ---: | --- | --- |
+| Prepare sample data | 15 min | None | Minutes 0–15 |
+| Write the export routine | 25 min | Sample data | Minutes 15–40, conditional on the sample being ready |
+| Verify the round trip | 20 min | Export routine | Deferred |
+
+Follow the [complete example](docs/workflows.md) to create the tasks in one checkpoint and ask for a schedule in a fresh conversation. The assistant uses saved estimates, leaves unknown durations out and keeps proposed work separate from confirmed completion. [Calendar export](docs/calendar.md) creates a private file after preview. It never connects to an account.
+
 ## Using other assistants
 
 For a chat that accepts files, create [one Markdown attachment](docs/continuity.md) from the saved demo. It contains project instructions, one page of cited evidence and a blank return packet. Check its contents before uploading it.
@@ -144,13 +162,13 @@ EXCHANGE=$(mktemp -d)
 python3 handoff.py --root "$DEMO/memory" --project atlas --context work bundle > "$EXCHANGE/atlas.md"
 ```
 
-Select individual records with repeated `--id ID` options. Ask the receiving assistant to return proposed notes. Check them locally before confirming the save. A stale revision blocks the import.
+Choose specific records with repeated `--id ID` options or focus on one task with `--task TITLE`. Ask the receiving assistant to return proposed notes or a [connected task plan](docs/workflows.md#return-a-proposed-plan). Check them locally before confirming the save. A stale revision blocks the import.
 
 | Environment | What works today | How changes return |
 | --- | --- | --- |
 | Local agent or trusted host | [Python session](docs/session.md#host-api) or [structured CLI](docs/assistant.md) | The host presents a preview and submits an approved checkpoint. |
 | Chat with project files | Attach the reviewed bundle or provide a snapshot with [separate instructions](PROJECT_INSTRUCTIONS.md). | Bring the proposed notes packet back for local review. Uploaded copies are snapshots. |
-| MCP-capable client | [Local stdio server](docs/portability.md) exposes project recall, search and planning. | Optional draft packets only. The server has no save tool. |
+| MCP-capable client | [Local stdio server](docs/portability.md#optional-assistant-tools) exposes project recall, search, planning and optional assistant tools. | Optional draft packets only. The server has no save tool. |
 | Optional model API | [Adapters](docs/providers.md) for OpenAI, Anthropic, Gemini, Z.ai, DeepSeek, Ollama and compatible endpoints. | Models can select evidence or label staged excerpts. Approval and writes stay local. |
 
 **Privacy boundaries.** Contexts select profiles. Projects, shared subjects and the inbox remain visible across contexts. Use separate folders for strict separation. Review exports before sharing. A configured model can receive questions, project evidence or selected notes. Filters can miss sensitive information. Keep credentials out of memory.
@@ -166,8 +184,8 @@ Select individual records with repeated `--id ID` options. Ask the receiving ass
 | Memory engine | Markdown records, IDs, contexts, locking, paged subjects, lint, maintenance and interrupted-save recovery | Storage failure, long-lived folders and handoffs between machines |
 | Retrieval | Scoped keyword search, cited answers, linked recall, project changes and dated session reconstruction | Measure missed evidence and wrong matches on diverse collections |
 | Saving | [Conversation drafts](docs/conversation.md), selected inbox filing, duplicate checks and approval | Measure missed facts, false conflicts and classification mistakes |
-| Personal assistant | Task dialogue, dependencies, recurring work, daily views and goal tracking | Evaluate recommendations against real schedules |
-| Portability | Single-file handoffs, selected IDs, return packets, paged MCP reads and verified offline restores | Verify end-to-end handoffs with live clients |
+| Personal assistant | Task dialogue, connected plans, standups, time budgets, recurring work, daily views and goal tracking | Evaluate recommendations against real schedules |
+| Portability | Task handoffs, notes and plan packets, MCP tools, iCalendar files and offline restores | Verify end-to-end handoffs with live clients and calendar apps |
 | Models | Optional planner and classifier adapters with simulated responses | Verify provider behavior, latency, cost and data handling |
 
 **Outside the current build** are automatic private sync, direct hosted-account connections and background capture. Keyword retrieval remains the baseline. Revisit semantic search when measured misses justify the added complexity.
@@ -180,7 +198,7 @@ Run the synthetic suite from the repository root.
 python3 -m unittest discover -s tests -v
 ```
 
-The suite includes **204 tests** using temporary folders and simulated providers.
+The suite includes **238 tests** using temporary folders and simulated providers.
 
 | Checks | Coverage |
 | --- | --- |
@@ -188,6 +206,8 @@ The suite includes **204 tests** using temporary folders and simulated providers
 | [Large projects](tests/test_scale.py) | 512 tasks across 22 saves, ID coverage after restore, keyword ranking and multilingual page boundaries |
 | [Session history](tests/test_episodes.py) | Earlier versions, superseded decisions, archived records and missing revisions |
 | [Private transfers](tests/test_vault.py) | Restored Git history, checksum failures, unsafe destinations, incompatible contents and interrupted saves |
+| [Work plans](tests/test_workplan.py) | Single-commit task graphs, cross-project isolation, focused handoffs, MCP pipes and approval checks |
+| [Assistant workflows](tests/test_routines.py) | Project briefings, 100 generated dependency graphs, scheduling limits and calendar export |
 | [Inbox review](tests/test_consolidation.py) | Cancellation, stale approvals, conflicts and duplicate captures |
 | [Project changes](tests/test_changes.py) | Revision comparisons, incomplete history and archived content |
 | [Save recovery](tests/test_recovery.py) | Process exits before, during and after a save, interrupted retries and conflicting edits |

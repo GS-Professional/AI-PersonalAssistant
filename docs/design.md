@@ -13,6 +13,8 @@
 
 ## Storage contract
 
+The [work plan](workflows.md#return-a-proposed-plan) format is a proposal exchanged between assistants. Its temporary labels are resolved in memory before a commit. The writer stores each confirmed task as a normal project record with stable prerequisite references. The optional `minutes` metadata field holds a positive decimal integer from 1 through 1,440. Older embedded engines may reject this field. Use the current trusted checkout for every writer before introducing estimates.
+
 The public source repository contains no runtime memory. The tool creates these files in a **separate** folder only when explicitly initialized.
 
 | Path within the private folder | Meaning |
